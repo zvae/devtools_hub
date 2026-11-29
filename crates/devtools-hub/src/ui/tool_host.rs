@@ -103,41 +103,6 @@ impl HubApp {
             }
         }
     }
-
-    pub(super) fn tool_settings_section(
-        &mut self,
-        ui: &mut egui::Ui,
-        draft: &mut crate::settings::Settings,
-    ) {
-        for d in devtools_tools::registrations() {
-            let config = draft.modules.entry(d.id.into()).or_default();
-            ui.push_id(d.id, |ui| {
-                ui.collapsing(d.name, |ui| {
-                    if config.version > 1 {
-                        ui.label("工具配置来自较新版本或已损坏，原始值只读保留");
-                        return;
-                    }
-                    ui.checkbox(&mut config.enabled, "启用工具");
-                    if config.enabled {
-                        let hotkey = config.hotkey.get_or_insert_with(|| d.default_hotkey.into());
-                        ui.horizontal(|ui| {
-                            ui.label("全局快捷键");
-                            ui.text_edit_singleline(hotkey);
-                        });
-                        ui.label("留空禁用；例如 Cmd+Shift+J 或 Ctrl+Shift+J");
-                        if let Some(error) = self.tool_hotkey_errors.get(d.id) {
-                            ui.colored_label(ui.visuals().error_fg_color, error);
-                        }
-                        // 仅展开该工具时才创建设置实例，其他工具保持惰性。
-                        if let Err(error) = self.tools.settings_ui(d.id, ui, config) {
-                            ui.label(error);
-                        }
-                        self.tools.save_config(d.id, config);
-                    }
-                });
-            });
-        }
-    }
 }
 
 /// 敏感复制是通用能力，工具无需依赖各平台的剪贴板格式。
