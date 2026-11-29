@@ -821,11 +821,18 @@ impl ToolModule for Tool {
         serde_json::json!({"indent": self.indent})
     }
     fn settings_ui(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
+        centered_row(ui, 30.0, |ui| {
             ui.label("默认缩进");
-            for value in Indent::ALL {
-                ui.selectable_value(&mut self.indent, value, value.label());
-            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                egui::ComboBox::from_id_salt("default-indent")
+                    .width(120.0)
+                    .selected_text(self.indent.label())
+                    .show_ui(ui, |ui| {
+                        for value in Indent::ALL {
+                            ui.selectable_value(&mut self.indent, value, value.label());
+                        }
+                    });
+            });
         });
     }
 }

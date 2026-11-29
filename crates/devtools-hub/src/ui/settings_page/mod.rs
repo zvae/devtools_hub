@@ -14,6 +14,7 @@ mod general;
 mod lists;
 mod rows;
 mod rules;
+mod tools;
 
 use devtools_clipboard::{ClipList, SourceApp, Store, StoreStats};
 use egui::{Align, Key, Rect, RichText, Ui, Vec2};
@@ -137,7 +138,7 @@ impl HubApp {
                     ui.scroll_to_rect(rect, Some(Align::Min));
                 }
                 section(ui, &palette, "工具", |ui| {
-                    self.tool_settings_section(ui, &mut settings)
+                    self.tool_settings_section(ui, &palette, &mut settings)
                 });
                 section(ui, &palette, "列表", |ui| {
                     self.lists_section(ui, &palette)
