@@ -28,15 +28,12 @@ use windows_sys::Win32::Graphics::Gdi::{
     HRGN, RGN_OR,
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-use windows_sys::Win32::UI::Controls::Dialogs::{
-    GetSaveFileNameW, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
-};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumThreadWindows, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowRect,
-    GetWindowTextW, IsWindow, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos,
-    ShowWindow, ShowWindowAsync, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, WDA_EXCLUDEFROMCAPTURE,
+    GetWindowTextW, IsWindow, IsWindowVisible, SetForegroundWindow, SetWindowDisplayAffinity,
+    SetWindowPos, ShowWindow, ShowWindowAsync, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, WDA_EXCLUDEFROMCAPTURE,
 };
 
 use devtools_search::FolderPurpose;
@@ -106,6 +103,7 @@ pub fn show_overlay(title: &str, frame: [f64; 4]) -> bool {
     set_cloaked(hwnd, true);
     // SAFETY: hwnd 是本线程的窗口。
     unsafe { place_overlay(hwnd, frame, SWP_SHOWWINDOW | SWP_NOACTIVATE) };
+    tracing::debug!(?hwnd, ?frame, "截屏遮罩：主窗口已请求显示");
     true
 }
 
@@ -114,6 +112,7 @@ pub fn reveal_overlay(title: &str) {
     let hwnd = window(title);
     if !hwnd.is_null() {
         set_cloaked(hwnd, false);
+        tracing::debug!(?hwnd, "截屏遮罩：首帧完成，解除遮挡");
     }
 }
 
@@ -122,12 +121,15 @@ fn set_cloaked(hwnd: HWND, cloaked: bool) {
     let value: BOOL = cloaked.into();
     // SAFETY: hwnd 是本线程的顶层窗口；属性值是 4 字节的 BOOL。
     unsafe {
-        DwmSetWindowAttribute(
+        let result = DwmSetWindowAttribute(
             hwnd,
             DWMWA_CLOAK as u32,
             (&value as *const BOOL).cast(),
             size_of::<BOOL>() as u32,
         );
+        if result < 0 {
+            tracing::warn!(?hwnd, cloaked, result, "设置截屏遮罩 cloak 失败");
+        }
     }
 }
 
@@ -203,6 +205,7 @@ pub fn begin_overlay(title: &str, frame: [f64; 4]) -> bool {
         panel::bring_to_front(hwnd);
     }
     OVERLAY.store(hwnd as isize, Ordering::Relaxed);
+    tracing::debug!(?hwnd, ?frame, "截屏遮罩：原生窗口初始化完成");
     true
 }
 
@@ -313,8 +316,18 @@ pub fn hide_overlay(title: &str) {
     let hwnd = window(title);
     let _ = OVERLAY.compare_exchange(hwnd as isize, 0, Ordering::Relaxed, Ordering::Relaxed);
     if !hwnd.is_null() {
+        // 原生窗口要等当前 egui 帧返回后才销毁，先遮住再隐藏，
+        // 避免尚未处理完的显示命令让收起中的置顶遮罩重新出现。
+        set_cloaked(hwnd, true);
         // SAFETY: hwnd 是本线程的窗口。
         unsafe { ShowWindow(hwnd, SW_HIDE) };
+        tracing::debug!(
+            ?hwnd,
+            visible = unsafe { IsWindowVisible(hwnd) },
+            "截屏遮罩：已隐藏"
+        );
+    } else {
+        tracing::warn!(title, "截屏遮罩：隐藏时找不到窗口");
     }
 }
 
@@ -452,35 +465,30 @@ pub fn save_dialog(
     directory: Option<&Path>,
     _restore_focus: bool,
 ) -> Option<PathBuf> {
-    let mut buffer = [0u16; 1024];
-    let name: Vec<u16> = file_name.encode_utf16().take(buffer.len() - 1).collect();
-    buffer[..name.len()].copy_from_slice(&name);
-    // 过滤器是以两个 NUL 结尾的“说明\0模式\0”序列，`wide` 会补上最后一个 NUL。
-    let filter = wide("PNG 图片\0*.png\0");
-    let extension = wide("png");
-    let directory = directory.map(|dir| wide(&dir.to_string_lossy()));
-    // 对话框打开期间面板会失去焦点，界面据此不要把它自动收起（见 [`dialog_open`]）。
-    DIALOG_OPEN.store(true, Ordering::Relaxed);
-    // SAFETY: 结构体中的指针都指向本函数里的缓冲区，对话框返回前一直有效。
-    let chosen = unsafe {
-        let mut dialog: OPENFILENAMEW = zeroed();
-        dialog.lStructSize = size_of::<OPENFILENAMEW>() as u32;
-        dialog.lpstrFilter = filter.as_ptr();
-        dialog.lpstrFile = buffer.as_mut_ptr();
-        dialog.nMaxFile = buffer.len() as u32;
-        dialog.lpstrDefExt = extension.as_ptr();
-        dialog.lpstrInitialDir = directory.as_ref().map_or(null(), |dir| dir.as_ptr());
-        dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-        GetSaveFileNameW(&mut dialog) != 0
-    };
-    DIALOG_OPEN.store(false, Ordering::Relaxed);
-    if !chosen {
-        return None;
+    struct DialogGuard;
+    impl Drop for DialogGuard {
+        fn drop(&mut self) {
+            DIALOG_OPEN.store(false, Ordering::Relaxed);
+        }
     }
-    let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
-    Some(crate::snip::ensure_png(PathBuf::from(
-        String::from_utf16_lossy(&buffer[..len]),
-    )))
+    DIALOG_OPEN.store(true, Ordering::Relaxed);
+    let _dialog = DialogGuard;
+    #[cfg(windows)]
+    {
+        match super::file_dialog::save(file_name, directory) {
+            Ok(path) => path,
+            Err(error) => {
+                tracing::warn!(%error, "打开截图保存对话框失败");
+                None
+            }
+        }
+    }
+    // 与 Shell 缩略图、菜单一样，windows crate 的 COM 绑定只在 Windows 目标上生成。
+    #[cfg(not(windows))]
+    {
+        let _ = (file_name, directory);
+        None
+    }
 }
 
 /// 保存对话框是否正在显示（见 [`save_dialog`]）。
@@ -496,8 +504,9 @@ pub fn dialog_open() -> bool {
 // 这里手动声明这两个 shell32 函数；结构体 `BROWSEINFOW` 仍在 `Win32_UI_Shell` 里。
 #[link(name = "shell32")]
 extern "system" {
-    fn SHBrowseForFolderW(info: *mut windows_sys::Win32::UI::Shell::BROWSEINFOW)
-        -> *mut std::ffi::c_void;
+    fn SHBrowseForFolderW(
+        info: *mut windows_sys::Win32::UI::Shell::BROWSEINFOW,
+    ) -> *mut std::ffi::c_void;
     fn SHGetPathFromIDListW(pidl: *const std::ffi::c_void, path: *mut u16) -> i32;
 }
 

@@ -164,7 +164,7 @@ NSStatusBarButton: method_exchangeImplementations(sendActionOn:, patched_sendAct
 | 静止截图 + 铺满屏幕的窗口 | `ui/snipper.rs`：egui 延迟视口；`platform/macos/floating.rs::begin_overlay` 把层级设为 `NSScreenSaverWindowLevel` 盖住菜单栏，激活本应用以显示十字光标，结束后把焦点还给之前的应用 |
 | 单击选中窗口 / 拖动框选 / 八个控制点 / 方向键 | 同样；计算在 `snip.rs`（`rect_between`、`hit`、`drag_handle`、`nudge`），有单元测试 |
 | 放大镜与取色、C 复制颜色 | 15×15 像素放大 8 倍、十字线、坐标与 `#RRGGBB`，按 C 复制 |
-| `Ctrl+T` 贴图、`Ctrl+S` 保存、`Ctrl+C` / 双击 / 回车复制、右键重选 / 退出、esc 退出 | 同样（macOS 上是 ⌘T、⌘S、⌘C）；保存用系统保存对话框（`NSSavePanel` / `GetSaveFileNameW`），截图复制后照常进入剪贴板历史 |
+| `Ctrl+T` 贴图、`Ctrl+S` 保存、`Ctrl+C` / 双击 / 回车复制、右键重选 / 退出、esc 退出 | 同样（macOS 上是 ⌘T、⌘S、⌘C）；保存用系统保存对话框（`NSSavePanel` / `IFileSaveDialog`），截图复制后照常进入剪贴板历史 |
 | 标注：`PaintScene` 与 `RectEllipsePaintItem`、`ArrowPaintItem`、`PencilPaintItem`、`HightlightPaintItem`、`MosaicPaintItem`、`TextPaintItem`、`EraserPaintItem`，`AddCommand` / `ModifyCommand` 撤销 | `snip/annotation.rs`（数据、橡皮擦命中测试、马赛克格子、撤销重做）+ `ui/snipper/`：工具栏与 Snipaste 相同的顺序（矩形 / 椭圆、箭头、画笔、记号笔、马赛克、文字、橡皮擦｜撤销、重做｜退出、贴图、保存、复制），选中工具后出现属性栏（矩形 / 椭圆、三档粗细或字号、八种颜色）；⌘Z / ⇧⌘Z 撤销重做 |
 | 贴图的标注工具条：`Paster::setEditing`、`updatePaintBar`，快捷键说明“显示/隐藏标注工具条”（空格） | 贴图右键菜单“编辑标注”或空格：重新打开截屏遮罩，选区固定为贴图的范围、用贴图原图作底；完成（贴图按钮）、复制、保存时把带标注的图片写回贴图，退出则放弃。没画标注时输出原图，分辨率不变 |
 | 输出带标注的图片 | 有标注时进入“导出”：遮罩只画截图和标注，用 `ViewportCommand::Screenshot` 截下这一帧再裁出选区（文字、抗锯齿与屏幕上一致）；没有标注时直接裁原图。实测导出的像素与屏幕完全相同 |

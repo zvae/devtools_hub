@@ -214,6 +214,19 @@ fn main() -> anyhow::Result<()> {
         event_loop_builder: event_loop_hook(),
         ..Default::default()
     };
+    #[cfg(windows)]
+    let options = {
+        let mut options = options;
+        // Windows 默认走原生 DXGI 合成路径。旧版 AMD Vulkan 驱动在整屏截图视口出现/隐藏时
+        // 可能闪黑，窗口已经隐藏后仍可能残留画面；首帧 GPU 完成通知不能解决驱动的呈现问题。
+        // 保留 WGPU_BACKEND 覆盖，方便排查特定驱动，而不修改系统或用户环境变量。
+        if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
+        {
+            setup.instance_descriptor.backends =
+                wgpu::Backends::from_env().unwrap_or(wgpu::Backends::DX12);
+        }
+        options
+    };
 
     let app_shared = shared.clone();
     let result = eframe::run_native(

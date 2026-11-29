@@ -178,6 +178,9 @@ pub struct HubApp {
     capturing: Option<std::sync::mpsc::Receiver<screenshot::CaptureResult>>,
     /// 截屏完成后要编辑的贴图（贴图的“编辑标注”）。
     pending_edit: Option<screenshot::PinEdit>,
+    /// Windows 上先销毁截图视口，再进入保存对话框的模态循环。
+    #[cfg(windows)]
+    pending_snip_save: Option<screenshot::PendingSnipSave>,
     /// 屏幕上的贴图。
     pins: Vec<Pin>,
     next_pin_id: u64,
@@ -336,6 +339,8 @@ impl HubApp {
             closing_snip: None,
             capturing: None,
             pending_edit: None,
+            #[cfg(windows)]
+            pending_snip_save: None,
             pins: Vec::new(),
             next_pin_id: 1,
             pin_menu: None,
@@ -816,6 +821,8 @@ impl eframe::App for HubApp {
             return;
         }
         self.check_snip_rescued();
+        #[cfg(windows)]
+        self.finish_pending_snip_save();
         self.handle_events();
         #[cfg(target_os = "macos")]
         if native_panel::update_drag() {
@@ -873,6 +880,7 @@ impl eframe::App for HubApp {
         // 隐藏着创建的遮罩还没显示时除外：面板一收起，eframe 就只调用 `logic`，没有人去显示遮罩了。
         // 搜索窗口打开期间保持唤醒：子视口被最小化后也要能收到父窗口的重绘与命令。
         if !self.search_open
+            && !self.has_pending_snip_save()
             && !self
                 .snip
                 .as_ref()

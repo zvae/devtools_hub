@@ -50,6 +50,13 @@ pub(super) struct ClosingSnip {
 /// 后台截屏的结果：截图与截屏时鼠标的位置（全局坐标）。
 pub(super) type CaptureResult = anyhow::Result<(Capture, [f64; 2])>;
 
+/// 保存操作等到旧截图的 HWND 已销毁再执行，避免模态循环阻塞视口和交换链清理。
+#[cfg(windows)]
+pub(super) struct PendingSnipSave {
+    title: String,
+    image: RgbaImage,
+}
+
 /// 剪贴板里的图片贴出来时，最大占屏幕的比例（太大的图片先缩小显示，菜单里可以恢复 100%）。
 const MAX_PIN_FRACTION: f32 = 0.8;
 
@@ -64,6 +71,10 @@ impl HubApp {
         }
         self.capturing = None;
         self.pending_edit = None;
+        #[cfg(windows)]
+        {
+            self.pending_snip_save = None;
+        }
         for pin in &self.pins {
             if let Some(worker) = pin.shutdown(&self.ctx) {
                 self.shared.shutdown.track(worker);
@@ -81,7 +92,11 @@ impl HubApp {
 
     /// 开始截屏；`edit` 不为空时截屏后编辑这张贴图。截屏或编辑进行中时忽略。
     fn begin_capture(&mut self, edit: Option<PinEdit>) {
-        if self.snip.is_some() || self.capturing.is_some() || self.closing_snip.is_some() {
+        if self.snip.is_some()
+            || self.capturing.is_some()
+            || self.closing_snip.is_some()
+            || self.has_pending_snip_save()
+        {
             return;
         }
         if !screen::capture_allowed() && !screen::request_capture_access() {
@@ -190,6 +205,8 @@ impl HubApp {
         let Some(snipper) = self.snip.take() else {
             return;
         };
+        #[cfg(windows)]
+        let snip_title = snipper.title().to_owned();
         if matches!(outcome, Outcome::Save(_) | Outcome::Ocr(_)) {
             // 保存对话框要显示在遮罩上面：立即收起遮罩，焦点由保存对话框结束时还回去。
             // 提取文字的结果显示在主窗口里，同样立即收起遮罩，焦点在主窗口收起时还回去。
@@ -212,9 +229,20 @@ impl HubApp {
             }
             Outcome::Save(image) => {
                 self.update_pin(edited, &image);
-                self.save_image(&image, true);
-                // macOS 的保存对话框已经还过焦点（这里什么也不做）；Windows 在这里还。
-                floating::restore_focus();
+                #[cfg(windows)]
+                {
+                    self.pending_snip_save = Some(PendingSnipSave {
+                        title: snip_title,
+                        image,
+                    });
+                    // 本帧先返回 eframe，让它清理已停止维持的视口；之后的 logic 再弹对话框。
+                    self.request_ui_pass();
+                }
+                #[cfg(not(windows))]
+                {
+                    self.save_image(&image, true);
+                    floating::restore_focus();
+                }
             }
             Outcome::Pin { image, .. } if editing.is_some() => self.update_pin(edited, &image),
             Outcome::Pin { image, rect } => {
@@ -226,6 +254,35 @@ impl HubApp {
                 let snapshot = devtools_clipboard::Snapshot::from_text(&hex);
                 self.pasteboard().write(&snapshot);
             }
+        }
+    }
+
+    /// 截图视口尚未销毁时，继续运行主界面清理它；不能在模态对话框中等事件循环完成销毁。
+    #[cfg(windows)]
+    pub(super) fn finish_pending_snip_save(&mut self) {
+        let Some(save) = &self.pending_snip_save else {
+            return;
+        };
+        if !floating::window(&save.title).is_null() {
+            self.request_ui_pass();
+            return;
+        }
+        let save = self.pending_snip_save.take().unwrap();
+        tracing::debug!(title = save.title, "截图视口已销毁，开始保存");
+        // 清理为销毁截图视口而临时显示在屏幕外的面板，不能让系统把它当作对话框的可见 owner。
+        native_panel::finish_wake();
+        self.save_image(&save.image, true);
+        floating::restore_focus();
+    }
+
+    pub(super) fn has_pending_snip_save(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.pending_snip_save.is_some()
+        }
+        #[cfg(not(windows))]
+        {
+            false
         }
     }
 

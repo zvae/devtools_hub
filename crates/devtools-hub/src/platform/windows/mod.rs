@@ -5,6 +5,9 @@
 //! `devtools_clipboard::windows_formats` 中，这里只负责调用 Win32 API。
 
 pub mod floating;
+// 现代文件对话框使用 windows crate 的 COM 绑定，与其他 Shell COM 模块一样仅在 Windows 编译。
+#[cfg(windows)]
+mod file_dialog;
 pub mod icons;
 pub mod keyboard;
 pub mod login_item;

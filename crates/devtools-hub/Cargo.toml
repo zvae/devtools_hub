@@ -52,6 +52,7 @@ winit.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
+windows-core.workspace = true
 windows-sys.workspace = true
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]

@@ -413,11 +413,21 @@ impl SnipSession {
         if self.configured && !self.revealed {
             let [_, _, width, height] = self.capture.display.frame;
             // 上一帧已经按铺满屏幕的尺寸画好了，可以露出来；否则继续重绘（遮住的窗口收不到鼠标事件，不会自己重绘）。
-            if !floating::OVERLAY_STARTS_HIDDEN || self.reveal.ready(ui.painter(), [width, height]) {
-                floating::reveal_overlay(&self.title);
-                self.revealed = true;
+            let status = if floating::OVERLAY_STARTS_HIDDEN {
+                self.reveal.status(ui.painter(), [width, height])
             } else {
-                ctx.request_repaint();
+                reveal::Status::Ready
+            };
+            match status {
+                reveal::Status::Ready => {
+                    floating::reveal_overlay(&self.title);
+                    self.revealed = true;
+                }
+                reveal::Status::Waiting => ctx.request_repaint(),
+                reveal::Status::Failed => {
+                    floating::hide_overlay(&self.title);
+                    return Outcome::Cancel;
+                }
             }
         }
         if !self.configured {

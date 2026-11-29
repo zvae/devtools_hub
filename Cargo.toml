@@ -114,13 +114,17 @@ windows = { version = "0.62", features = [
     "Media_Ocr",
     "Storage_Streams",
     # 系统缩略图：IShellItemImageFactory（`Win32_UI_Shell`）+ HBITMAP 取像素（GDI）
-    # + 隐藏线程的 STA 初始化（COM）。只为了搜索结果里的预览，别处不用。
+    # + 隐藏线程的 STA 初始化（COM）。现代保存窗口也使用 Shell COM；Ole 用于取得窗口句柄。
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
+    "Win32_System_Ole",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_System_WinRT",
 ] }
+# 已由 windows 间接引入；COM 事件实现宏要求直接依赖 windows-core。
+windows-core = "0.62"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

@@ -79,6 +79,53 @@ fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Rect {
     Rect::from_min_max(pos2(x0, y0), pos2(x1, y1))
 }
 
+/// 保存结果只能排队，不能在维持视口的这帧里进入系统模态循环。
+#[cfg(windows)]
+#[test]
+fn saving_retires_viewport_before_opening_dialog() {
+    use crate::{settings::Settings, shared::Shared, ui::HubApp};
+
+    let dir = tempfile::tempdir().unwrap();
+    let settings = Settings::default();
+    let ctx = egui::Context::default();
+    let mut app = HubApp::build(
+        ctx.clone(),
+        Shared::new(&settings),
+        devtools_clipboard::Store::open(dir.path()).unwrap(),
+        dir.path().to_owned(),
+        settings,
+    );
+    let display = Display {
+        id: 0,
+        frame: [0.0, 0.0, 64.0, 48.0],
+        logical: Rect::from_min_size(Pos2::ZERO, vec2(64.0, 48.0)),
+        scale: 1.0,
+    };
+    let mut session =
+        SnipSession::new(Capture::new(display, RgbaImage::new(64, 48), &[]), [0.0; 2]);
+    session.finished = true;
+    session.outcome = Some(Outcome::Save(RgbaImage::new(8, 8)));
+    let snipper = Snipper::from_session(session, None);
+    let viewport = snipper.viewport;
+    app.snip = Some(snipper);
+    let mut output = ctx.run_ui(Default::default(), |ui| app.snip_ui(ui.ctx()));
+    assert!(app.snip.is_none());
+    assert!(app.has_pending_snip_save());
+    assert!(
+        !output.viewport_output.contains_key(&viewport),
+        "本帧必须停止维持截图视口"
+    );
+    output.textures_delta.clear();
+    assert!(!floating::dialog_open(), "当前 UI 帧里不能弹保存对话框");
+    app.start_snip();
+    assert!(
+        app.capturing.is_none(),
+        "等待旧视口销毁时不能开始下一次截屏"
+    );
+    app.shutdown_screenshots();
+    assert!(!app.has_pending_snip_save(), "退出时应丢弃待保存结果");
+}
+
 #[test]
 fn click_selects_window_under_cursor_and_enter_copies_it() {
     let mut harness = harness();
