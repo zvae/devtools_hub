@@ -122,6 +122,14 @@ pub(crate) fn create(spec: &'static Spec) -> Box<dyn ToolModule> {
 }
 
 impl CodecTool {
+    /// 反转义工具默认进入解码方向，允许直接粘贴待还原的片段。
+    pub(crate) fn new_decoder(spec: &'static Spec, variant: usize) -> Self {
+        let mut tool = Self::new(spec);
+        tool.view.decode = true;
+        tool.view.variant = variant;
+        tool
+    }
+
     fn new(spec: &'static Spec) -> Self {
         Self {
             spec,
