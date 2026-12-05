@@ -1,14 +1,7 @@
-//! 浮动面板窗口控制。
+//! macOS 浮动面板的原生窗口适配。
 //!
-//! PasteNow 用自定义的 `NSPanel` 子类（`FloatPanel` / `PasteFloatPanel`）实现，
-//! 背景是 `NSVisualEffectView` 毛玻璃（这里在 macOS 26 起换成液态玻璃）；从菜单栏点开时贴在状态栏图标下方
-//! （日志 “The status item screen is: …, visible frame is: …”），用快捷键唤起时
-//! 根据 `NSEvent.mouseLocation` 找到鼠标所在的 `NSScreen` 定位。
-//!
-//! 与 PasteNow 一致，面板不激活本应用（实测：从菜单栏弹出 PasteNow 面板时前台应用不变，
-//! 面板窗口层级是 101，即 `NSPopUpMenuWindowLevel`）。eframe 创建的是普通 `NSWindow`，
-//! 绑定时把它换成 `NSPanel` 子类并加上 `NonactivatingPanel` 样式：面板成为键盘窗口，
-//! 前台应用保持不变，收起面板后键盘焦点自然回到它，调用方直接发送 ⌘V 即可。
+//! 管理面板样式、层级、焦点、位置和隐藏面板的临时唤醒。
+//! 涉及运行时类与 KVO 的处理顺序时，须同时检查窗口创建和销毁路径。
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};

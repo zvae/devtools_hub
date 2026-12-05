@@ -1,8 +1,6 @@
-//! 截屏标注（参照 Snipaste 的 `PaintScene`：`RectEllipsePaintItem`、`ArrowPaintItem`、`PencilPaintItem`、
-//! `HightlightPaintItem`、`MosaicPaintItem`、`TextPaintItem`、`EraserPaintItem`，撤销与重做）。
+//! 截屏标注的数据、渲染及编辑计算。
 //!
-//! 坐标与线宽都用截图的像素，与选区一致。这里只有数据和计算（命中测试、马赛克格子、撤销重做），
-//! 界面（`ui::snipper`）负责绘制；输出时把截屏遮罩的画面（截图 + 标注）截下来，见那里的“导出”。
+//! 处理形状、画笔、文字、马赛克、橡皮擦与撤销重做，供截图和贴图共用。
 
 use std::collections::HashSet;
 

@@ -1,14 +1,7 @@
-//! 全局鼠标中键监听。
+//! macOS 全局鼠标监听。
 //!
-//! uTools 的原生插件（`addon/darwin-arm64.node`）在 `VoicePanelTriggerEvent` 中调用
-//! `CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
-//! OtherMouseDown | OtherMouseUp | OtherMouseDragged, otherMouseDownEventCallback, …)`；
-//! 回调用 `CGEventGetIntegerValueField(event, kCGMouseEventButtonNumber)` 判断是哪个按键，
-//! 处理后返回 NULL，把这次按下和松开吞掉，前台应用收不到中键点击；
-//! 监听被系统停用（`kCGEventTapDisabledByTimeout`）时重新 `CGEventTapEnable`。这里是同样的实现。
-//!
-//! 能拦截事件的 event tap 需要“辅助功能”权限（与自动粘贴相同，uTools 也是在
-//! `isHadPrivilege()` 为真时才启用面板）；这里定期检查，用户授权后不用重启即可生效。
+//! 通过系统事件 tap 监听和拦截中键，按启用状态、权限和事件类型分发处理。
+//! 主动拦截需要辅助功能权限，事件回调不能执行耗时操作。
 
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
@@ -56,7 +49,7 @@ unsafe extern "C" {
 
 const K_CG_HID_EVENT_TAP: u32 = 0;
 const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
-/// 主动拦截（可以修改或丢弃事件），对应 uTools 传入的 0。
+/// 主动拦截，允许修改或丢弃事件。
 const K_CG_EVENT_TAP_OPTION_DEFAULT: u32 = 0;
 const K_CG_EVENT_OTHER_MOUSE_DOWN: u32 = 25;
 const K_CG_EVENT_OTHER_MOUSE_UP: u32 = 26;
@@ -64,7 +57,7 @@ const K_CG_EVENT_OTHER_MOUSE_DRAGGED: u32 = 27;
 const K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
 const K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
 const K_CG_MOUSE_EVENT_BUTTON_NUMBER: u32 = 3;
-/// uTools 传入的事件掩码 `0xe000000`：OtherMouseDown / Up / Dragged 三位。
+/// 监听 OtherMouseDown、OtherMouseUp 和 OtherMouseDragged 三类事件。
 const EVENT_MASK: u64 = (1 << K_CG_EVENT_OTHER_MOUSE_DOWN)
     | (1 << K_CG_EVENT_OTHER_MOUSE_UP)
     | (1 << K_CG_EVENT_OTHER_MOUSE_DRAGGED);

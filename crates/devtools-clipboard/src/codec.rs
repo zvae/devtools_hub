@@ -1,8 +1,6 @@
 //! 快照的二进制编码与压缩。
 //!
-//! PasteNow 把所有 pasteboard 类型序列化成一个数组后用 LZFSE 压缩
-//! （数据库里的 `ZPASTEITEMDATA.ZDATA` 以 `bvx2`/`bvxn` 魔数开头）。
-//! 这里用同样的思路：自定义紧凑格式 + zstd。
+//! 将各格式的数据编码为本项目的紧凑格式，再使用 zstd 压缩。
 
 use anyhow::{bail, ensure, Context, Result};
 use std::io::Read;

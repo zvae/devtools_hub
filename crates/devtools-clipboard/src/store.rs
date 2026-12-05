@@ -1,10 +1,8 @@
 //! SQLite 存储。
 //!
-//! 结构参考 PasteNow 的 Core Data 模型：
-//! - `items` ≈ `ZPASTEITEM`：元数据、指纹、来源应用、缩略图；
-//! - `payloads` ≈ `ZPASTEITEMDATA`：压缩后的完整快照，大对象存到外部文件
-//!   （Core Data 的 “Allows External Storage” 会把大 BLOB 放进 `_EXTERNAL_DATA/` 目录）；
-//! - `lists` / `list_items` ≈ `ZPASTELIST`：用户列表，列表中的条目不参与自动清理。
+//! - `items`：元数据、指纹、来源应用和缩略图。
+//! - `payloads`：压缩后的完整快照，大对象存放到外部文件。
+//! - `lists` / `list_items`：用户列表，列表中的条目不参与自动清理。
 
 mod blobs;
 

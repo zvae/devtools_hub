@@ -1,7 +1,6 @@
-//! NSPasteboard 读写。
+//! macOS 剪贴板读写。
 //!
-//! 与 PasteNow 一致：不依赖剪贴板变化通知（macOS 没有公开的通知），
-//! 而是定时比较 `changeCount`，变化后读取所有 item 的所有类型。
+//! 基于系统剪贴板的变化序号和格式列表读取快照，并支持私有命名剪贴板用于测试。
 
 use devtools_clipboard::{
     read::{ReadError, MAX_ITEMS, MAX_REPRESENTATIONS},

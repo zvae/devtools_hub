@@ -1,10 +1,7 @@
 //! 读取其他应用中选中的内容。
 //!
-//! 与 uTools 的做法相同：记下剪贴板的变化序号（macOS 的 `changeCount`、Windows 的
-//! `GetClipboardSequenceNumber`），向前台应用模拟一次复制（⌘C / Ctrl+C），
-//! 序号变了说明有选中内容，从剪贴板读出来；没变说明没有选中任何内容。
-//! uTools 读完后把选中内容留在剪贴板里（只是暂停 300 ms 剪贴板记录）；
-//! 这里读完后把剪贴板恢复成原来的内容，这次复制也不会记进剪贴板历史。
+//! 记录系统剪贴板变化序号，向前台应用模拟复制，有限等待后读取内容。
+//! 读取完成后尝试恢复原剪贴板，并避免将临时复制写入本应用历史。
 
 use std::time::{Duration, Instant};
 
@@ -13,7 +10,7 @@ use devtools_clipboard::{uti, Snapshot};
 use crate::platform::pasteboard::Pasteboard;
 use crate::shared::Shared;
 
-/// 等待前台应用响应复制的最长时间。uTools 固定等 50 ms，
+/// 等待前台应用响应复制的最长时间。
 /// 浏览器、Electron 应用偶尔更慢，这里轮询到有变化为止；没有选中内容时要等满这段时间。
 const TIMEOUT: Duration = Duration::from_millis(300);
 /// 等待期间检查剪贴板序号的间隔。

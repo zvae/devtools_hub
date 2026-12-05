@@ -1,15 +1,7 @@
-//! 截屏、显示器与窗口位置。
+//! macOS 画面采集和窗口信息。
 //!
-//! 与 Snipaste 的 `ScreenGrabber_mac` / `WindowDetector_mac` 是同样的做法：
-//! - 截屏：对显示器调用 `CGDisplayCreateImageForRect`，再用 `CGImageCreateCopyWithColorSpace`
-//!   标记为 sRGB 后画进位图（只换标记、不做色彩转换，取色得到的就是屏幕上显示的数值）；
-//! - 窗口：`CGWindowListCopyWindowInfo` 取屏幕上各窗口的位置（`kCGWindowBounds`）、层级、
-//!   不透明度与所属进程，跳过本应用自己的窗口，供截屏时自动框出鼠标下的窗口。
-//!
-//! - 滚动截图：用 `CGWindowListCreateImage` 只截截屏遮罩下面的窗口（`kCGWindowListOptionOnScreenBelowWindow`），
-//!   遮罩上的边框、工具栏、预览不会进入画面（微信用 ScreenCaptureKit 的 `excludingWindows` 达到同样的效果）。
-//!
-//! 截屏需要“屏幕录制”权限：没有权限时只能截到桌面和菜单栏，其他应用的窗口内容是空的。
+//! 通过系统 Core Graphics 接口取得显示器、截图和窗口列表，处理录屏权限。
+//! 滚动模式需要避免截入本项目自身的边框、工具栏和预览。
 
 use std::ffi::c_void;
 use std::ptr;

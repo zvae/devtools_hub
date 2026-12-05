@@ -481,7 +481,7 @@ impl HubApp {
 
     /// 打开 / 收起搜索窗口（热键、托盘、快捷面板都走这里，§4.5）。
     ///
-    /// 隐藏面板，并记住用户调整过的窗口大小（PasteNow 存在 `float-panel-size` 偏好里）。
+    /// 隐藏面板，并记住用户调整过的窗口大小。
     /// 剪贴板面板、JSON 编辑器与提取文字分别记录；快捷面板的大小是固定的。
     fn hide_panel(&mut self, restore_focus: bool) {
         if let Some(rect) = self.ctx.input(|i| i.viewport().inner_rect) {

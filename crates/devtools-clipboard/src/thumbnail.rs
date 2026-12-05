@@ -1,4 +1,4 @@
-//! 图片缩略图（对应 PasteNow 的 `ZPASTEITEM.ZTHUMBNAILIMAGE`，同样存为 PNG）。
+//! 图片缩略图：生成 PNG 预览供剪贴板历史面板使用。
 
 use std::io::Cursor;
 

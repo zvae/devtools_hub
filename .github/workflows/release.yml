@@ -143,6 +143,8 @@ jobs:
   build-macos-arm64:
     needs: [prepare-release]
     runs-on: macos-15
+    env:
+      DEVTOOLS_HUB_REQUIRE_LICENSES: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -178,7 +180,11 @@ jobs:
           echo "MACOS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
           echo "SIGNING_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
       - name: Build macOS application
-        run: zsh scripts/bundle-macos.sh
+        # 固定工具版本，报告中遇到未识别或未接受许可时构建失败。
+        # bundle-macos.sh 在编译和签名之前生成并附带许可文件。
+        run: |
+          cargo install cargo-about --version 0.9.3 --locked --features cli
+          zsh scripts/bundle-macos.sh
       - name: Remove signing keychain
         if: always() && env.SIGNING_KEYCHAIN != ''
         run: security delete-keychain "$SIGNING_KEYCHAIN"
@@ -207,11 +213,32 @@ jobs:
   build-windows-x64:
     needs: [prepare-release]
     runs-on: windows-latest
+    env:
+      DEVTOOLS_HUB_REQUIRE_LICENSES: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - name: Generate third-party licenses
+        shell: pwsh
+        run: |
+          cargo install cargo-about --version 0.9.3 --locked --features cli
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path target | Out-Null
+          cargo about generate --workspace --locked --fail -o target/THIRD_PARTY_LICENSES.html about.hbs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build Windows application
-        run: cargo build --release -p devtools-hub
+        run: cargo build --locked --release -p devtools-hub
+      - name: Verify embedded licenses
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP 'DevTools-Hub-licenses.html'
+          if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report }
+          $process = Start-Process -FilePath target/release/devtools-hub.exe -ArgumentList @('--licenses', "`"$report`"") -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $report)) { throw '无法导出内嵌许可' }
+          $text = Get-Content -LiteralPath $report -Raw
+          foreach ($required in @('Copyright (c) 2026 zvae', 'Source Foundry Authors', 'eframe', 'egui')) {
+            if (!$text.Contains($required)) { throw "许可报告缺少 $required" }
+          }
       - name: Archive Windows application
         env:
           RELEASE_VERSION: ${{ needs.prepare-release.outputs.version }}
