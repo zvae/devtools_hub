@@ -65,7 +65,7 @@ impl HubApp {
     }
 
     /// 一个全局快捷键：键帽与“录制”按钮；录制时等待按下新的组合键，esc 取消。
-    fn hotkey_row(
+    pub(super) fn hotkey_row(
         &mut self,
         ui: &mut Ui,
         palette: &Palette,
@@ -172,8 +172,9 @@ impl HubApp {
         row(ui, "打开搜索页", |ui| {
             if ui.button("立即搜索…").clicked() {
                 // 交给 UI 线程打开（内部会处理"未启用"的提示）。
-                self.shared
-                    .post(crate::shared::AppEvent::ShowSearch(crate::shared::SearchEntry::Hotkey));
+                self.shared.post(crate::shared::AppEvent::ShowSearch(
+                    crate::shared::SearchEntry::Hotkey,
+                ));
             }
         });
         hint(

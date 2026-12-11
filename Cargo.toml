@@ -8,6 +8,7 @@ members = [
     "crates/devtools-search",
     "crates/devtools-search/core",
     "crates/devtools-ui",
+    "crates/devtools-translate",
 ]
 resolver = "2"
 
@@ -100,7 +101,8 @@ sha2 = "0.10"
 tempfile = "3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-tray-icon = "0.26"
+# 仅支持 macOS/Windows；关闭 Linux GTK，避免与 wry 的 GTK 版本发生 links 冲突。
+tray-icon = { version = "0.26", default-features = false }
 # 检查更新用的 HTTP 客户端。TLS 用系统自带的实现与根证书（macOS Security.framework、Windows SChannel），
 # 不额外编译 rustls；Windows 上还会读取系统代理设置，两个平台都支持 HTTPS_PROXY 等环境变量。
 ureq = { version = "3.4", default-features = false, features = ["native-tls", "win-system-proxy"] }
@@ -159,6 +161,7 @@ unicode-normalization = "0.1"
 devtools-clipboard = { path = "crates/devtools-clipboard" }
 devtools-search = { path = "crates/devtools-search" }
 devtools-ui = { path = "crates/devtools-ui" }
+devtools-translate = { path = "crates/devtools-translate" }
 
 # macOS 上 dev 默认 split-debuginfo = "unpacked"：每次增量编译都会在 target/debug/deps
 # 留下一批新的 .o 文件且不会被清理，几次构建后就是数 GB。这里改为打包调试信息，

@@ -190,6 +190,10 @@ pub struct Settings {
     pub search_enabled: bool,
     /// 打开搜索页的全局快捷键。
     pub search_hotkey: String,
+    /// 网页翻译入口；详细设置由 devtools-translate 独立保存。
+    pub translate_enabled: bool,
+    pub translate_hotkey: String,
+    pub translate_quick_action: bool,
 }
 
 impl Default for Settings {
@@ -219,6 +223,9 @@ impl Default for Settings {
             screenshot_dir: None,
             search_enabled: false,
             search_hotkey: DEFAULT_SEARCH_HOTKEY.to_string(),
+            translate_enabled: false,
+            translate_hotkey: String::new(),
+            translate_quick_action: true,
         }
     }
 }
@@ -254,6 +261,7 @@ impl Settings {
             HotkeyAction::Snip => &self.snip_hotkey,
             HotkeyAction::Pin => &self.pin_hotkey,
             HotkeyAction::Search => &self.search_hotkey,
+            HotkeyAction::Translate => &self.translate_hotkey,
         }
     }
 
@@ -264,6 +272,7 @@ impl Settings {
             HotkeyAction::Snip => &mut self.snip_hotkey,
             HotkeyAction::Pin => &mut self.pin_hotkey,
             HotkeyAction::Search => &mut self.search_hotkey,
+            HotkeyAction::Translate => &mut self.translate_hotkey,
         }
     }
 

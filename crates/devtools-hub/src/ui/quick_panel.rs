@@ -41,8 +41,13 @@ pub struct QuickPanelView {
 
 impl QuickPanelView {
     /// 按选中的内容列出功能，高亮第一个。
-    pub fn open(&mut self, selection: Option<Selection>, search_enabled: bool) {
-        self.actions = tools::actions_for(selection.as_ref(), search_enabled);
+    pub fn open(
+        &mut self,
+        selection: Option<Selection>,
+        search_enabled: bool,
+        translate_enabled: bool,
+    ) {
+        self.actions = tools::actions_for(selection.as_ref(), search_enabled, translate_enabled);
         self.selection = selection;
         self.selected = 0;
     }
@@ -50,10 +55,12 @@ impl QuickPanelView {
     /// 选中了内容，但没有功能能处理它。
     fn unmatched(&self) -> bool {
         self.selection.as_ref().is_some_and(|_selection| {
-            !self
-                .actions
-                .iter()
-                .any(|action| matches!(action, QuickAction::Tool(_) | QuickAction::FileSearch))
+            !self.actions.iter().any(|action| {
+                matches!(
+                    action,
+                    QuickAction::Tool(_) | QuickAction::FileSearch | QuickAction::Translate
+                )
+            })
         })
     }
 
@@ -215,6 +222,15 @@ impl HubApp {
                 let selection = self.quick.selection.take();
                 self.open_tool(id, selection);
             }
+            QuickAction::Translate => {
+                let text = match self.quick.selection.take() {
+                    Some(Selection::Text(text)) => Some(text),
+                    _ => None,
+                };
+                self.hide_panel(false);
+                self.shared
+                    .post(crate::shared::AppEvent::ShowTranslate(text));
+            }
             QuickAction::ClipboardHistory => self.open_clipboard_panel(),
             QuickAction::FileSearch => {
                 let entry = match self.quick.selection.take() {
@@ -318,7 +334,7 @@ pub(super) fn paint_badge(ui: &Ui, rect: Rect, action: QuickAction, palette: &Pa
                 Color32::WHITE,
             );
         }
-        QuickAction::FileSearch => {
+        QuickAction::FileSearch | QuickAction::Translate => {
             painter.rect_filled(
                 rect,
                 style::SMALL_RADIUS,
@@ -328,7 +344,11 @@ pub(super) fn paint_badge(ui: &Ui, rect: Rect, action: QuickAction, palette: &Pa
                 painter,
                 rect,
                 rect.height() * 0.58,
-                Icon::Folder,
+                if action == QuickAction::Translate {
+                    Icon::Text
+                } else {
+                    Icon::Folder
+                },
                 Color32::WHITE,
             );
         }

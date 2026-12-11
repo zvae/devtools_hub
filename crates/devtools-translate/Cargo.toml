@@ -1,0 +1,43 @@
+[package]
+name = "devtools-translate"
+description = "独立窗口的网页聚合翻译模块"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[features]
+windows-typecheck = ["dep:windows-sys"]
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tracing.workspace = true
+raw-window-handle.workspace = true
+url = "2"
+windows-sys = { workspace = true, optional = true }
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+wry = { version = "=0.58.2", default-features = false, features = ["os-webview"] }
+tray-icon.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-app-kit = { workspace = true, features = ["NSMenu", "NSMenuItem"] }
+objc2-foundation = { workspace = true, features = ["NSDate", "NSProcessInfo", "NSUUID", "NSSet", "NSNotification"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "WKWebsiteDataStore", "WKWebsiteDataRecord"] }
+block2.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+windows.workspace = true
+webview2-com = "0.39"
+
+[dev-dependencies]
+tempfile.workspace = true
+eframe.workspace = true
+egui.workspace = true
+wgpu.workspace = true

@@ -1,0 +1,25 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+<style>
+:root{color-scheme:light dark;font:12px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#f5f6fa;color:#262a35;--line:#dddfe7;--accent:#5267dc;--hover:#e8eaf3}
+*{box-sizing:border-box}body{margin:0;overflow:hidden;user-select:none}header{height:38px;display:flex;align-items:center;gap:3px;padding:0 8px;border-bottom:1px solid var(--line)}nav{display:flex;flex:1;overflow:auto;scrollbar-width:none;gap:2px}button{border:0;background:transparent;color:inherit;cursor:pointer;border-radius:6px;height:28px;padding:0 9px;white-space:nowrap;font:inherit}button:hover{background:var(--hover)}button.active{background:var(--accent);color:white}#tools{display:flex;gap:1px}#tools button{font-size:16px;padding:0;width:29px}#pin svg{width:16px;height:16px;vertical-align:middle;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}#pending{height:38px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--line)}#pending[hidden]{display:none}#preview{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;color:var(--accent);user-select:text}#copy{color:var(--accent);font-weight:600}#notice{font-size:11px;color:var(--accent);max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(prefers-color-scheme:dark){:root{background:#22242c;color:#eceef5;--line:#3b3e49;--accent:#8394ff;--hover:#363944}button.active{color:#141722}}
+</style>
+<header><nav id="tabs"></nav><span id="notice" role="status"></span><div id="tools">
+<button title="刷新" data-action="refresh">↻</button><button title="在浏览器中打开" data-action="open_browser">↗</button><button title="选择翻译引擎" data-action="settings">⚙</button><button id="pin" title="窗口置顶" data-action="toggle_pin" aria-pressed="false"><svg viewBox="0 0 20 20"><path d="m7 3 7 0-1 5 3 3H5l3-3-1-5Zm3 8v6"/></svg></button><button title="最小化" data-action="minimize">−</button><button title="关闭 · 闲置后释放资源" data-action="close">×</button>
+</div></header><div id="pending" hidden><span>待翻译</span><span id="preview"></span><button id="copy" data-action="copy_text">复制原文</button><button title="关闭原文提示" data-action="dismiss_text">×</button></div>
+<script>
+const send = (action, extra = {}) => window.ipc.postMessage(JSON.stringify({action,...extra}));
+document.querySelectorAll('[data-action]').forEach(button => button.onclick = () => send(button.dataset.action));
+window.render = state => {
+ const tabs = document.getElementById('tabs'); tabs.replaceChildren();
+ state.tabs.forEach(tab => { const b = document.createElement('button'); b.textContent = tab.name; b.className = tab.id === state.active ? 'active' : ''; b.onclick = () => send('select',{engine_id:tab.id}); tabs.append(b); });
+ document.getElementById('pending').hidden = state.text === null;
+ document.getElementById('preview').textContent = state.text || '';
+ document.getElementById('pin').className = state.pinned ? 'active' : '';
+ document.getElementById('pin').setAttribute('aria-pressed',String(state.pinned));
+ document.getElementById('notice').textContent = state.notice || '';
+};
+document.addEventListener('keydown', event => {if(event.key==='Escape')send('close')});
+send('ready');
+</script></html>

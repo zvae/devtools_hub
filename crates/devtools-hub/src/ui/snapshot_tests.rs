@@ -723,7 +723,7 @@ fn snapshot_quick_panel_and_json_editor() {
         // 没有选中内容：列出常用功能。
         let mut probe = None;
         let mut harness = harness_for(dir.path(), theme, egui::vec2(300.0, 200.0), |app| {
-            app.quick.open(None, false);
+            app.quick.open(None, false, false);
             app.page = Page::QuickActions;
             probe = Some(quick_size(app));
         });
@@ -735,6 +735,7 @@ fn snapshot_quick_panel_and_json_editor() {
         let mut harness = harness_for(dir.path(), theme, egui::vec2(300.0, 200.0), |app| {
             app.quick.open(
                 Some(Selection::Text("今天的会议改到下午三点".into())),
+                false,
                 false,
             );
             app.page = Page::QuickActions;
@@ -751,7 +752,7 @@ fn snapshot_quick_panel_and_json_editor() {
         // 选中 JSON：第一项是 JSON 编辑器，回车打开并自动格式化。
         let mut harness = harness_for(dir.path(), theme, egui::vec2(300.0, 200.0), |app| {
             app.quick
-                .open(Some(Selection::Text(SELECTED_JSON.into())), false);
+                .open(Some(Selection::Text(SELECTED_JSON.into())), false, false);
             app.page = Page::QuickActions;
             probe = Some(quick_size(app));
         });

@@ -26,6 +26,8 @@ mod snipper;
 mod style;
 mod textures;
 mod tool_host;
+mod translate_host;
+mod translate_lifecycle;
 mod widgets;
 
 use std::path::PathBuf;
@@ -132,7 +134,7 @@ pub struct HubApp {
     /// 全局快捷键服务；初始化失败时为 `None`，原因记在 `hotkey_errors`。
     hotkeys: Option<HotkeyService>,
     /// 各个全局快捷键（按 [`HotkeyAction::index`]）注册失败的原因。
-    hotkey_errors: [Option<String>; 4],
+    hotkey_errors: [Option<String>; 5],
     tray: Option<Tray>,
     page: Page,
     // 各个页面的界面状态。
@@ -186,6 +188,10 @@ pub struct HubApp {
     next_pin_id: u64,
     /// 最近一次弹出的贴图右键菜单：（贴图编号，菜单）。
     pin_menu: Option<(u64, NativeMenu<PinAction>)>,
+    /// 网页翻译模块及跨启停存储清理协调器；关闭入口时不构造模块。
+    translate: Option<devtools_translate::TranslateModule>,
+    translate_host: Arc<translate_host::TranslateHost>,
+    translate_storage: Arc<devtools_translate::StorageCoordinator>,
     /// 文件搜索模块（开关关闭时为 `None`，§4.4）。
     ///
     /// 用 `Arc<Mutex<..>>` 共享：搜索窗口是延迟视口，它的回调会在独立的重绘里访问模块，
@@ -239,6 +245,8 @@ impl HubApp {
             app.ctx.clone(),
         )?);
         app.pasteboard_name = args.pasteboard.clone();
+        app.translate_host
+            .set_pasteboard_name(args.pasteboard.clone());
         app.startup_hide_pending = !args.show && !args.after_update;
         if let Err(err) = native_panel::attach(cc, app.startup_hide_pending) {
             tracing::warn!("无法设置面板窗口：{err:#}");
@@ -265,6 +273,7 @@ impl HubApp {
         app.sync_tool_hotkeys();
         app.sync_middle_click();
         app.sync_search_module();
+        app.sync_translate_module();
         app.tray = Tray::new(shared.clone(), app.data_dir.clone(), &app.settings)
             .inspect_err(|err| tracing::warn!("无法创建菜单栏图标：{err:#}"))
             .ok();
@@ -299,6 +308,7 @@ impl HubApp {
         style::install(&ctx);
         shared.set_ctx(ctx.clone());
         let search_host = HostBridge::new(shared.clone());
+        let translate_host = translate_host::TranslateHost::new(shared.clone(), ctx.clone());
         settings.migrate_tools();
         Self {
             ctx,
@@ -344,6 +354,9 @@ impl HubApp {
             pins: Vec::new(),
             next_pin_id: 1,
             pin_menu: None,
+            translate: None,
+            translate_host,
+            translate_storage: Arc::default(),
             search: None,
             search_host,
             search_entry: None,
@@ -398,7 +411,7 @@ impl HubApp {
                 }
                 AppEvent::RevealUpdate => self.settings_view.reveal_update = true,
                 AppEvent::MenuCommand(id) => {
-                    if !self.pin_menu_command(&id) {
+                    if !self.translate_menu_command(&id) && !self.pin_menu_command(&id) {
                         self.menu_command(&id);
                     }
                 }
@@ -410,6 +423,8 @@ impl HubApp {
                 AppEvent::OcrDone => self.ocr.poll(),
                 AppEvent::HidePanel => self.hide_panel(true),
                 AppEvent::ShowSearch(entry) => self.open_search(entry),
+                AppEvent::ShowTranslate(text) => self.open_translate(text),
+                AppEvent::Translate(event) => self.translate_event(event),
                 // 托盘"退出"：走正常关闭流程，让 on_exit 保存尺寸并停止索引（§4.6）。
                 AppEvent::Quit => {
                     tracing::info!("退出：发送窗口关闭命令");
@@ -562,6 +577,7 @@ impl HubApp {
         self.sync_tool_hotkeys();
         // 文件搜索开关变化时创建/释放模块并重新注册热键（§4.4）。
         self.sync_search_module();
+        self.sync_translate_module();
         self.sync_update_prompt();
     }
 
@@ -684,7 +700,13 @@ impl HubApp {
                 .as_ref()
                 .map_or_else(|| "没有选中内容".to_string(), Selection::label)
         );
-        self.quick.open(selection, self.settings.search_enabled);
+        self.quick.open(
+            selection,
+            self.settings.search_enabled,
+            self.settings.translate_enabled
+                && self.settings.translate_quick_action
+                && devtools_translate::availability().is_ok(),
+        );
         self.quick.actions.retain(|action| match action {
             crate::tools::QuickAction::Tool(id) => {
                 self.settings.modules.get(*id).is_none_or(|s| s.enabled)
@@ -829,6 +851,7 @@ impl eframe::App for HubApp {
             self.ctx.request_repaint_after(Duration::from_millis(16));
         }
         self.poll_search();
+        self.poll_translate();
         self.release_idle_panel_resources(native_panel::is_visible(), frame.wgpu_render_state());
     }
 

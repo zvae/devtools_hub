@@ -15,6 +15,7 @@ mod lists;
 mod rows;
 mod rules;
 mod tools;
+mod translate;
 
 use devtools_clipboard::{ClipList, SourceApp, Store, StoreStats};
 use egui::{Align, Key, Rect, RichText, Ui, Vec2};
@@ -35,6 +36,7 @@ use rows::section;
 pub struct SettingsView {
     /// 正在录制的全局快捷键（录制期间旧快捷键暂时注销）。
     recording_hotkey: Option<HotkeyAction>,
+    translate_reset_confirm: bool,
     /// 排除规则里手动输入的 Bundle ID / 程序名。
     manual_bundle_id: String,
     /// “列表”分组里输入的新列表名。
@@ -68,6 +70,7 @@ impl SettingsView {
         self.lists = store.lists().unwrap_or_default();
         self.launch_at_login = login_item::is_enabled();
         self.confirm_clear = false;
+        self.translate_reset_confirm = false;
         self.message = None;
     }
 }
@@ -115,6 +118,9 @@ impl HubApp {
                 });
                 section(ui, &palette, "文件搜索", |ui| {
                     self.search_section(ui, &palette, &mut settings)
+                });
+                section(ui, &palette, "翻译", |ui| {
+                    self.translate_section(ui, &palette, &mut settings)
                 });
                 let snip = section(ui, &palette, "截屏与贴图", |ui| {
                     self.snip_section(ui, &palette, &mut settings)
@@ -259,7 +265,13 @@ impl HubApp {
     /// 按当前设置重新注册某个全局快捷键，失败时把原因显示在快捷键一行下面。
     pub(in crate::ui) fn apply_hotkey(&mut self, action: HotkeyAction) {
         // 文件搜索关闭时注销它的热键，避免关掉功能还占着组合键（§4.3）。
-        let enabled = action != HotkeyAction::Search || self.settings.search_enabled;
+        let enabled = match action {
+            HotkeyAction::Search => self.settings.search_enabled,
+            HotkeyAction::Translate => {
+                self.settings.translate_enabled && devtools_translate::availability().is_ok()
+            }
+            _ => true,
+        };
         self.hotkey_errors[action.index()] = match &mut self.hotkeys {
             Some(service) => {
                 if enabled {

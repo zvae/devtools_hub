@@ -59,6 +59,12 @@ impl HubApp {
             search.shutdown();
         }
         self.search_open = false;
+        if let Some(mut translate) = self.translate.take() {
+            if let Err(error) = translate.shutdown() {
+                tracing::warn!("退出时保存翻译设置失败：{error:#}");
+            }
+        }
+        self.translate_storage.shutdown(deadline);
         if self.page == Page::Panel && !platform::panel::is_waking() {
             if let Some(rect) = self.ctx.input(|input| input.viewport().inner_rect) {
                 if rect.width() > 100.0 && rect.height() > 100.0 {
@@ -115,6 +121,15 @@ mod tests {
             settings,
         );
         app.settings.poll_interval_ms = 750;
+        app.settings.translate_enabled = true;
+        app.sync_translate_module();
+        let mut translation = app.translate.as_ref().unwrap().settings().clone();
+        translation.idle_seconds = 240;
+        app.translate
+            .as_mut()
+            .unwrap()
+            .update_settings(translation)
+            .unwrap();
         let mut search = devtools_search::SearchModule::new(dir.path(), app.search_host.clone());
         search
             .service_mut()
@@ -157,6 +172,13 @@ mod tests {
         assert!(app.pins.is_empty());
         assert!(app.panel_queries.is_none());
         assert!(app.search.is_none());
+        assert!(app.translate.is_none());
+        assert_eq!(
+            devtools_translate::TranslateSettings::load(dir.path())
+                .unwrap()
+                .idle_seconds,
+            240
+        );
         let saved_search =
             devtools_search::settings::SearchSettingsStore::new(&dir.path().join("search")).load();
         assert_eq!(saved_search.settings.history[0].query, "退出前待保存的搜索");
