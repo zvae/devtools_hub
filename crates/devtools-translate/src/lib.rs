@@ -232,7 +232,10 @@ impl TranslateModule {
         }
         self.session.shown();
         self.host.on_window_visibility_changed(true);
-        self.window.as_mut().unwrap().show_or_focus();
+        self.window
+            .as_mut()
+            .expect("ensure_window 成功后窗口存在，show_active 成功路径不回收窗口")
+            .show_or_focus();
         self.sync_toolbar();
         Ok(())
     }
@@ -355,18 +358,30 @@ impl TranslateModule {
                     .as_ref()
                     .is_some_and(|window| window.tab_ready(&id))
             {
-                let engine = self.settings.engine(&id).unwrap();
+                // 配置载入/更新会 normalize；网站或网址变化会 forget_tab 并取消填词。
+                let engine = self
+                    .settings
+                    .engine(&id)
+                    .expect("已启用的填词任务必须对应现存网站");
                 let script = adapters::fill_script(
                     engine,
-                    &self.session.source.as_ref().unwrap().text,
+                    &self
+                        .session
+                        .source
+                        .as_ref()
+                        .expect("queue_fill 仅为存在原文的请求创建任务，且上方已校验文本版本")
+                        .text,
                     task.verify,
                 )
-                .unwrap();
-                self.fills.get_mut(&id).unwrap().awaiting = true;
+                .expect("queue_fill 仅接受有固定选择器的内置网站，配置变化会取消任务");
+                self.fills
+                    .get_mut(&id)
+                    .expect("当前任务在此循环分支内尚未移除")
+                    .awaiting = true;
                 if let Err(error) = self
                     .window
                     .as_mut()
-                    .unwrap()
+                    .expect("上方 tab_ready 检查已确认窗口存在，其间未回收窗口")
                     .eval_script(&id, &script, request)
                 {
                     tracing::warn!("自动填词失败：{error:#}");
@@ -399,6 +414,8 @@ impl TranslateModule {
                 && generation == self.session.generation
                 && self.window.is_some() =>
             {
+                // 代际匹配还不足以证明窗口存在；上方独立检查 is_some，
+                // 各事件分支在使用窗口前不得调用 recycle。
                 match event {
                     WindowEvent::Toolbar(message) => self.toolbar(message)?,
                     WindowEvent::Close => self.hide()?,
@@ -421,7 +438,7 @@ impl TranslateModule {
                             if let Some(engine) = self.settings.engine(&engine_id) {
                                 self.window
                                     .as_mut()
-                                    .unwrap()
+                                    .expect("窗口事件入口已检查窗口存在")
                                     .apply_style(engine, self.settings.compact_mode)?;
                             }
                             self.queue_fill(&engine_id);
@@ -469,7 +486,7 @@ impl TranslateModule {
                                 let request = self.session.request(&engine_id);
                                 self.window
                                     .as_mut()
-                                    .unwrap()
+                                    .expect("窗口事件入口已检查窗口存在")
                                     .navigate(&engine_id, &url, request)?;
                             } else {
                                 self.host.open_external_url(&url)?;
@@ -497,6 +514,8 @@ impl TranslateModule {
         Ok(())
     }
     fn toolbar(&mut self, message: ToolbarMessage) -> Result<()> {
+        // 生产入口只有 handle_event，已检查窗口代际及 window.is_some()；
+        // 以下使用窗口的动作在访问前均不回收窗口。
         match message {
             #[cfg(windows)]
             ToolbarMessage::Theme { .. } => {} // 本地 WebView 的主题回调已在原生层处理。
@@ -534,7 +553,10 @@ impl TranslateModule {
                 self.forget_tab(&id);
                 self.session.sync_pending(&id);
                 let request = self.session.request(&id);
-                self.window.as_mut().unwrap().reload(&id, request)?;
+                self.window
+                    .as_mut()
+                    .expect("顶栏事件入口已检查窗口存在")
+                    .reload(&id, request)?;
                 self.notice = None;
                 self.sync_toolbar();
             }
@@ -546,14 +568,18 @@ impl TranslateModule {
                     .unwrap_or_else(|| {
                         self.settings
                             .engine(&self.settings.active_engine)
-                            .unwrap()
+                            .expect("normalize 保证非空网站表的活动引擎存在，空表会回收窗口")
                             .url(None)
                     });
                 if engines::is_web_url(&url) {
                     self.host.open_external_url(&url)?;
                 }
             }
-            ToolbarMessage::Settings => self.window.as_mut().unwrap().engine_menu(
+            ToolbarMessage::Settings => self
+                .window
+                .as_mut()
+                .expect("顶栏事件入口已检查窗口存在")
+                .engine_menu(
                 &self.settings,
                 self.module_generation,
                 self.session.generation,
@@ -562,7 +588,7 @@ impl TranslateModule {
                 self.settings.pinned = !self.settings.pinned;
                 self.window
                     .as_mut()
-                    .unwrap()
+                    .expect("顶栏事件入口已检查窗口存在")
                     .set_pinned(self.settings.pinned);
                 self.settings.save(&self.dir)?;
                 self.sync_toolbar();
@@ -571,15 +597,23 @@ impl TranslateModule {
                 if self
                     .window
                     .as_mut()
-                    .unwrap()
+                    .expect("顶栏事件入口已检查窗口存在")
                     .start_drag([f64::from(x), f64::from(y)])
                 {
                     self.host.request_repaint_after(Duration::from_millis(16));
                 }
             }
-            ToolbarMessage::ToggleMaximize => self.window.as_mut().unwrap().toggle_maximize(),
+            ToolbarMessage::ToggleMaximize => self
+                .window
+                .as_mut()
+                .expect("顶栏事件入口已检查窗口存在")
+                .toggle_maximize(),
             #[cfg(windows)]
-            ToolbarMessage::Minimize => self.window.as_mut().unwrap().minimize(),
+            ToolbarMessage::Minimize => self
+                .window
+                .as_mut()
+                .expect("顶栏事件入口已检查窗口存在")
+                .minimize(),
             ToolbarMessage::Close => self.hide()?,
             ToolbarMessage::CopyText => {
                 if let Some(text) = &self.session.pending {
@@ -724,11 +758,14 @@ impl TranslateModule {
                 StorageClearKind::Cache => {
                     let result = (|| {
                         self.ensure_window()?;
-                        self.window.as_mut().unwrap().clear_cache(
-                            self.module_generation,
-                            self.storage.clone(),
-                            self.host.clone(),
-                        )
+                        self.window
+                            .as_mut()
+                            .expect("ensure_window 刚刚成功，窗口存在")
+                            .clear_cache(
+                                self.module_generation,
+                                self.storage.clone(),
+                                self.host.clone(),
+                            )
                     })();
                     match result {
                         Ok(task) => self.clearing = Some(task),
