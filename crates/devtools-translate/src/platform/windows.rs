@@ -7,16 +7,29 @@ use std::{
     mem::zeroed,
     num::NonZeroIsize,
     ptr::{null, null_mut},
+    rc::Rc,
     sync::{Arc, Once},
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
-    System::LibraryLoader::GetModuleHandleW,
+    System::{
+        LibraryLoader::GetModuleHandleW,
+        Threading::{AttachThreadInput, GetCurrentThreadId},
+    },
     UI::{
-        HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow},
+        HiDpi::{
+            AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi,
+        },
+        Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetFocus, VK_LBUTTON},
         WindowsAndMessaging::*,
     },
 };
+
+fn frame_border(dpi: u32) -> i32 {
+    unsafe {
+        GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+    }
+}
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
@@ -25,6 +38,7 @@ struct Callbacks {
     host: Arc<dyn HostServices>,
     module_generation: u64,
     generation: u64,
+    resize: super::ResizeCallback,
 }
 impl Callbacks {
     fn post(&self, event: WindowEvent) {
@@ -45,6 +59,7 @@ impl NativeWindow {
         module_generation: u64,
         generation: u64,
         host: Arc<dyn HostServices>,
+        resize: super::ResizeCallback,
     ) -> Result<Self> {
         static REGISTER: Once = Once::new();
         let class = wide("DevToolsTranslateWindow");
@@ -53,18 +68,21 @@ impl NativeWindow {
             host,
             module_generation,
             generation,
+            resize,
         });
         unsafe {
             let instance = GetModuleHandleW(null());
             REGISTER.call_once(|| {
                 let mut class_info: WNDCLASSW = zeroed();
                 class_info.lpfnWndProc = Some(window_proc);
+                class_info.style = CS_DBLCLKS;
                 class_info.hInstance = instance;
                 class_info.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
                 class_info.lpszClassName = class.as_ptr();
                 RegisterClassW(&class_info);
             });
-            let scale = f64::from(GetDpiForSystem().max(96)) / 96.0;
+            let dpi = GetDpiForSystem().max(96);
+            let scale = f64::from(dpi) / 96.0;
             let [width, height] = settings
                 .window_size
                 .map(|value| (value * scale).round() as i32);
@@ -74,7 +92,8 @@ impl NativeWindow {
                 right: width,
                 bottom: height,
             };
-            AdjustWindowRectEx(&mut rect, WS_OVERLAPPEDWINDOW, 0, 0);
+            AdjustWindowRectExForDpi(&mut rect, WS_OVERLAPPEDWINDOW, 0, 0, dpi);
+            rect.top = -frame_border(dpi);
             let area = callbacks
                 .host
                 .cursor_monitor()
@@ -121,6 +140,15 @@ impl NativeWindow {
                 hwnd,
                 _callbacks: callbacks,
             };
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
             this.set_pinned(settings.pinned);
             Ok(this)
         }
@@ -130,13 +158,61 @@ impl NativeWindow {
     }
     pub fn show(&self) {
         unsafe {
-            ShowWindow(self.hwnd, SW_RESTORE);
+            ShowWindow(
+                self.hwnd,
+                if IsIconic(self.hwnd) != 0 {
+                    SW_RESTORE
+                } else {
+                    SW_SHOW
+                },
+            );
+            // 与宿主面板保持一致，临时连接前台线程的输入队列。
+            let foreground_thread = GetWindowThreadProcessId(GetForegroundWindow(), null_mut());
+            let current_thread = GetCurrentThreadId();
+            let attached = foreground_thread != 0
+                && foreground_thread != current_thread
+                && AttachThreadInput(current_thread, foreground_thread, 1) != 0;
+            BringWindowToTop(self.hwnd);
             SetForegroundWindow(self.hwnd);
+            SetFocus(self.hwnd);
+            if attached {
+                AttachThreadInput(current_thread, foreground_thread, 0);
+            }
         }
+    }
+    pub fn is_focused(&self) -> bool {
+        unsafe { GetForegroundWindow() == self.hwnd && IsIconic(self.hwnd) == 0 }
     }
     pub fn hide(&self) {
         unsafe {
             ShowWindow(self.hwnd, SW_HIDE);
+        }
+    }
+    pub fn start_drag(&self, _grab: [f64; 2]) -> bool {
+        unsafe {
+            if IsWindowVisible(self.hwnd) != 0 && GetAsyncKeyState(i32::from(VK_LBUTTON)) < 0 {
+                let mut point = zeroed();
+                GetCursorPos(&mut point);
+                let position = ((point.x as u16 as u32) | ((point.y as u16 as u32) << 16)) as isize;
+                ReleaseCapture();
+                SendMessageW(self.hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, position);
+            }
+        }
+        false // 系统移动循环结束后才返回，ROOT 不需要另起拖动计时器。
+    }
+    pub fn poll_drag(&self) -> bool {
+        false
+    }
+    pub fn toggle_maximize(&self) {
+        unsafe {
+            ShowWindow(
+                self.hwnd,
+                if IsZoomed(self.hwnd) != 0 {
+                    SW_RESTORE
+                } else {
+                    SW_MAXIMIZE
+                },
+            );
         }
     }
     pub fn minimize(&self) {
@@ -217,6 +293,17 @@ unsafe extern "system" fn window_proc(
         }
         let callbacks = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Callbacks).as_ref();
         match message {
+            WM_NCCALCSIZE => {
+                let rect = if wparam != 0 {
+                    std::ptr::addr_of_mut!((*(lparam as *mut NCCALCSIZE_PARAMS)).rgrc[0])
+                } else {
+                    lparam as *mut RECT
+                };
+                let top = (*rect).top;
+                DefWindowProcW(hwnd, message, wparam, lparam);
+                (*rect).top = top + frame_border(GetDpiForWindow(hwnd).max(96));
+                return 0;
+            }
             WM_CLOSE => {
                 if let Some(callbacks) = callbacks {
                     callbacks.post(WindowEvent::Close);
@@ -225,6 +312,14 @@ unsafe extern "system" fn window_proc(
             }
             WM_SIZE if wparam != SIZE_MINIMIZED as usize => {
                 if let Some(callbacks) = callbacks {
+                    let mut rect: RECT = zeroed();
+                    if GetClientRect(hwnd, &mut rect) != 0 {
+                        let scale = f64::from(GetDpiForWindow(hwnd).max(96)) / 96.0;
+                        (callbacks.resize)([
+                            f64::from(rect.right) / scale,
+                            f64::from(rect.bottom) / scale,
+                        ]);
+                    }
                     callbacks.post(WindowEvent::GeometryChanged);
                 }
             }
@@ -260,14 +355,9 @@ unsafe extern "system" fn window_proc(
                     bottom: (460.0 * scale) as i32,
                 };
                 AdjustWindowRectExForDpi(&mut rect, WS_OVERLAPPEDWINDOW, 0, 0, dpi);
+                rect.top = -frame_border(dpi);
                 info.ptMinTrackSize.x = rect.right - rect.left;
                 info.ptMinTrackSize.y = rect.bottom - rect.top;
-                return 0;
-            }
-            WM_KEYDOWN if wparam == 0x1b => {
-                if let Some(callbacks) = callbacks {
-                    callbacks.post(WindowEvent::Close);
-                }
                 return 0;
             }
             WM_NCDESTROY => {
@@ -280,48 +370,9 @@ unsafe extern "system" fn window_proc(
 }
 
 #[cfg(windows)]
-pub(super) fn install_escape(
-    webview: &wry::WebView,
-    module_generation: u64,
-    generation: u64,
-    host: Arc<dyn HostServices>,
-) -> Result<()> {
-    use webview2_com::{
-        AcceleratorKeyPressedEventHandler,
-        Microsoft::Web::WebView2::Win32::COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
-    };
-    use wry::WebViewExtWindows;
-    let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
-        if let Some(args) = args {
-            unsafe {
-                let mut kind = Default::default();
-                let mut key = 0;
-                args.KeyEventKind(&mut kind)?;
-                args.VirtualKey(&mut key)?;
-                if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && key == 0x1b {
-                    args.SetHandled(true)?;
-                    host.post_event(TranslateEvent::Window {
-                        module_generation,
-                        generation,
-                        event: WindowEvent::Close,
-                    });
-                }
-            }
-        }
-        Ok(())
-    }));
-    let mut token = 0;
-    unsafe {
-        webview
-            .controller()
-            .add_AcceleratorKeyPressed(&handler, &mut token)?;
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
 pub(super) fn clear_cache(
-    webview: &wry::WebView,
+    view: Rc<wry::WebView>,
+    native: Rc<NativeWindow>,
     generation: u64,
     storage: Arc<crate::StorageCoordinator>,
     host: Arc<dyn HostServices>,
@@ -334,17 +385,18 @@ pub(super) fn clear_cache(
     };
     use windows::core::Interface;
     use wry::WebViewExtWindows;
-    let environment = webview.environment();
-    let webview: ICoreWebView2_13 = webview
+    let environment = view.environment();
+    let webview: ICoreWebView2_13 = view
         .webview()
         .cast()
         .context("请更新 WebView2 Runtime 后清理缓存")?;
     let profile: ICoreWebView2Profile2 = unsafe { webview.Profile()?.cast()? };
     let (id, _) = storage.begin()?;
     let coordinator = storage.clone();
+    let profile_lease = profile.clone();
     let callback = ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
-        // 模块禁用后，仍保持环境存活直至异步清理完成。
-        let _environment = environment;
+        // 同时保活 profile、控制器和父 HWND；禁用模块不能中断正在清理的回调。
+        let _lease = (view, profile_lease, environment, native);
         coordinator.finish(
             id,
             generation,

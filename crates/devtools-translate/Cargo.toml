@@ -27,7 +27,7 @@ tray-icon.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
 objc2-app-kit = { workspace = true, features = ["NSMenu", "NSMenuItem"] }
-objc2-foundation = { workspace = true, features = ["NSDate", "NSProcessInfo", "NSUUID", "NSSet", "NSNotification"] }
+objc2-foundation = { workspace = true, features = ["NSDate", "NSProcessInfo", "NSUUID", "NSSet", "NSNotification", "NSUserDefaults"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "WKWebsiteDataStore", "WKWebsiteDataRecord"] }
 block2.workspace = true
 

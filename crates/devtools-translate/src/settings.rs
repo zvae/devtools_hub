@@ -80,14 +80,25 @@ impl TranslateSettings {
             return false;
         }
         if self.enabled_engines.iter().any(|value| value == id) {
-            if self.enabled_engines.len() == 1 {
-                return false;
-            }
-            self.enabled_engines.retain(|value| value != id);
-        } else {
-            self.enabled_engines.push(id.into());
+            return self.close_engine(id);
         }
+        self.enabled_engines.push(id.into());
         self.normalize();
+        true
+    }
+    /// 关闭是幂等删除，不能用 toggle，避免重复 IPC 把刚关闭的标签重新开启。
+    pub fn close_engine(&mut self, id: &str) -> bool {
+        let Some(index) = self.enabled_engines.iter().position(|engine| engine == id) else {
+            return false;
+        };
+        if self.enabled_engines.len() <= 1 {
+            return false;
+        }
+        self.enabled_engines.remove(index);
+        if self.active_engine == id {
+            self.active_engine =
+                self.enabled_engines[index.min(self.enabled_engines.len() - 1)].clone();
+        }
         true
     }
 }
@@ -95,6 +106,23 @@ impl TranslateSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn closing_tabs_chooses_neighbor_and_keeps_the_last_engine() {
+        let mut settings = TranslateSettings::default();
+        settings.active_engine = "tencent".into();
+        assert!(settings.close_engine("tencent"));
+        assert_eq!(settings.active_engine, "sogou");
+        assert!(
+            !settings.close_engine("tencent"),
+            "重复关闭不能重新开启标签"
+        );
+        assert!(settings.close_engine("sogou"));
+        assert_eq!(settings.active_engine, "youdao");
+        let last = settings.clone();
+        assert!(!settings.close_engine("youdao"));
+        assert!(!settings.close_engine("unknown"));
+        assert_eq!(settings, last);
+    }
     #[test]
     fn migrates_partial_settings_and_repairs_invalid_engines() {
         let dir = tempfile::tempdir().unwrap();

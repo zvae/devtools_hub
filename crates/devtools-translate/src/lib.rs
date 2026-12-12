@@ -32,6 +32,8 @@ pub trait HostServices: Send + Sync {
     fn open_external_url(&self, url: &str) -> Result<()>;
     fn on_window_visibility_changed(&self, visible: bool);
     fn ensure_edit_menu(&self);
+    /// 在翻译页抢焦点之前收起宿主的共享浮层。
+    fn hide_shared_panel(&self) {}
     /// 平台桌面坐标中的鼠标所在显示器工作区。
     fn cursor_monitor(&self) -> Option<[f64; 4]>;
 }
@@ -85,6 +87,7 @@ pub struct TranslateModule {
     window: Option<Box<dyn TranslateWindowHost>>,
     notice: Option<String>,
     clearing: Option<u64>,
+    geometry_save_due: Option<Instant>,
 }
 
 impl TranslateModule {
@@ -105,6 +108,7 @@ impl TranslateModule {
             window: None,
             notice: None,
             clearing: None,
+            geometry_save_due: None,
         })
     }
     pub fn settings(&self) -> &TranslateSettings {
@@ -112,6 +116,15 @@ impl TranslateModule {
     }
     pub fn is_visible(&self) -> bool {
         self.session.visible
+    }
+    pub fn is_focused(&self) -> bool {
+        self.window
+            .as_ref()
+            .is_some_and(|window| window.is_focused())
+    }
+    pub fn report_error(&mut self, error: &str) {
+        self.notice = Some(error.into());
+        self.sync_toolbar();
     }
     pub fn pending_text(&self) -> Option<&PendingText> {
         self.session.pending.as_ref()
@@ -157,6 +170,7 @@ impl TranslateModule {
     }
     pub fn show(&mut self, text: Option<String>) -> Result<()> {
         self.ensure_window()?;
+        self.host.hide_shared_panel();
         if text.as_ref().is_some_and(|text| !text.trim().is_empty()) {
             self.notice = None;
         }
@@ -173,6 +187,16 @@ impl TranslateModule {
         self.sync_toolbar();
         Ok(())
     }
+    pub fn activate(&mut self, text: Option<String>) -> Result<()> {
+        if text.as_ref().is_none_or(|text| text.trim().is_empty())
+            && self.is_visible()
+            && self.is_focused()
+        {
+            self.hide()
+        } else {
+            self.show(text)
+        }
+    }
     pub fn hide(&mut self) -> Result<()> {
         self.remember_geometry();
         if let Some(window) = &mut self.window {
@@ -187,9 +211,12 @@ impl TranslateModule {
     fn show_active(&mut self) -> Result<()> {
         let engine = engines::engine(&self.settings.active_engine).unwrap();
         let url = engine.url(self.session.pending.as_ref().map(|text| text.text.as_str()));
-        let request = self.session.request(engine.id);
+        let text_revision = self.session.pending.as_ref().map(|text| text.revision);
         if let Some(window) = &mut self.window {
-            window.ensure_tab(engine.id, &url, request)?;
+            let session = &mut self.session;
+            window.ensure_tab(engine.id, &url, text_revision, &mut || {
+                session.request(engine.id)
+            })?;
         }
         Ok(())
     }
@@ -219,7 +246,8 @@ impl TranslateModule {
                     WindowEvent::Close => self.hide()?,
                     WindowEvent::GeometryChanged => {
                         self.remember_geometry();
-                        self.window.as_mut().unwrap().resize()?;
+                        self.geometry_save_due = Some(Instant::now() + Duration::from_millis(200));
+                        self.host.request_repaint_after(Duration::from_millis(200));
                     }
                     WindowEvent::NavigateFinished { engine_id, request } => {
                         // 页面加载完成不能证明 URL 参数已经成功填入，始终保留复制兜底。
@@ -256,11 +284,11 @@ impl TranslateModule {
             TranslateEvent::StorageCleared {
                 module_generation,
                 task_id,
+                kind,
                 error,
-                ..
             } if module_generation == self.module_generation && self.clearing == Some(task_id) => {
                 self.clearing = None;
-                self.notice = Some(error.unwrap_or_else(|| "网页数据清理完成".into()));
+                self.notice = Some(error.unwrap_or_else(|| kind.success_message().into()));
                 // Windows 从设置页清缓存时可能临时创建隐藏窗口，完成后立即归还资源。
                 if !self.session.visible {
                     self.recycle();
@@ -284,6 +312,23 @@ impl TranslateModule {
                 self.show_active()?;
                 self.settings.save(&self.dir)?;
                 self.sync_toolbar();
+            }
+            ToolbarMessage::CloseTab { engine_id } => {
+                let mut settings = self.settings.clone();
+                if settings.close_engine(&engine_id) {
+                    settings.save(&self.dir)?;
+                    let closed_active = self.settings.active_engine == engine_id;
+                    self.settings = settings;
+                    self.session.forget_tab(&engine_id);
+                    if let Some(window) = &mut self.window {
+                        window.retain_tabs(&self.settings.enabled_engines);
+                    }
+                    if closed_active && self.session.visible {
+                        self.show_active()?;
+                    }
+                    self.notice = None;
+                    self.sync_toolbar();
+                }
             }
             ToolbarMessage::Refresh => self
                 .window
@@ -319,6 +364,18 @@ impl TranslateModule {
                 self.settings.save(&self.dir)?;
                 self.sync_toolbar();
             }
+            ToolbarMessage::DragWindow { x, y } => {
+                if self
+                    .window
+                    .as_mut()
+                    .unwrap()
+                    .start_drag([f64::from(x), f64::from(y)])
+                {
+                    self.host.request_repaint_after(Duration::from_millis(16));
+                }
+            }
+            ToolbarMessage::ToggleMaximize => self.window.as_mut().unwrap().toggle_maximize(),
+            #[cfg(windows)]
             ToolbarMessage::Minimize => self.window.as_mut().unwrap().minimize(),
             ToolbarMessage::Close => self.hide()?,
             ToolbarMessage::CopyText => {
@@ -373,6 +430,29 @@ impl TranslateModule {
         }
     }
     pub fn poll(&mut self) {
+        if self
+            .window
+            .as_mut()
+            .is_some_and(|window| window.poll_drag())
+        {
+            self.host.request_repaint_after(Duration::from_millis(16));
+        }
+        if let Some(due) = self.geometry_save_due {
+            if Instant::now() >= due {
+                self.geometry_save_due = None;
+                if let Err(error) = self.settings.save(&self.dir) {
+                    tracing::warn!("保存翻译窗口位置失败：{error:#}");
+                }
+            } else {
+                self.host
+                    .request_repaint_after(due.saturating_duration_since(Instant::now()));
+            }
+        }
+        // 特别是 idle_seconds=0，不能抢在 ClearBrowsingData 完成前销毁控制器。
+        // 完成回调会唤醒 ROOT，再按隐藏状态释放窗口，无需忙轮询。
+        if self.storage.is_busy() {
+            return;
+        }
         if let Some(delay) = self.session.idle_remaining(
             Instant::now(),
             Duration::from_secs(self.settings.idle_seconds),
@@ -396,7 +476,9 @@ impl TranslateModule {
         anyhow::ensure!(!self.storage.is_busy(), "网页数据正在清理");
         #[cfg(target_os = "macos")]
         {
-            self.recycle();
+            if kind == StorageClearKind::All {
+                self.recycle();
+            }
             self.clearing = Some(platform::clear_storage(
                 &self.dir,
                 kind,
@@ -419,7 +501,6 @@ impl TranslateModule {
                 StorageClearKind::Cache => {
                     let result = (|| {
                         self.ensure_window()?;
-                        self.show_active()?;
                         self.window.as_mut().unwrap().clear_cache(
                             self.module_generation,
                             self.storage.clone(),

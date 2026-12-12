@@ -2,7 +2,11 @@
 use super::macos::NativeWindow;
 #[cfg(windows)]
 use super::windows::NativeWindow;
-use super::TranslateWindowHost;
+use super::{
+    layout::{Bounds, Layout, Surface},
+    TranslateWindowHost,
+};
+use crate::state::TabNavigation;
 use crate::{engines, ipc, HostServices, Request, TranslateEvent, TranslateSettings, WindowEvent};
 use anyhow::{Context, Result};
 use std::{cell::RefCell, collections::HashMap, path::Path, rc::Rc, sync::Arc};
@@ -12,23 +16,25 @@ use wry::{
 };
 
 struct Tab {
-    webview: WebView,
-    url: String,
-    request: Rc<RefCell<(String, Request)>>,
+    webview: Rc<WebView>,
+    navigation: Rc<RefCell<TabNavigation>>,
 }
 
 pub(super) struct Window {
     // 必须先销毁浏览器，再释放 context 和父窗口。
     tabs: HashMap<String, Tab>,
-    toolbar: WebView,
+    toolbar: Rc<WebView>,
+    #[cfg(windows)]
+    cache_view: Option<Rc<WebView>>,
     context: WebContext,
-    native: NativeWindow,
+    native: Rc<NativeWindow>,
     #[cfg(target_os = "macos")]
     identifier: [u8; 16],
     host: Arc<dyn HostServices>,
     module_generation: u64,
     generation: u64,
-    toolbar_height: f64,
+    layout: Rc<Layout>,
+    active_engine: Option<String>,
 }
 
 fn bounds(y: f64, width: f64, height: f64) -> Rect {
@@ -46,7 +52,20 @@ impl Window {
         generation: u64,
         host: Arc<dyn HostServices>,
     ) -> Result<Self> {
-        let native = NativeWindow::new(settings, module_generation, generation, host.clone())?;
+        let layout = Rc::new(Layout::default());
+        let callback_layout = layout.clone();
+        let resize = Rc::new(move |size| {
+            if let Err(error) = callback_layout.apply(size) {
+                tracing::warn!("同步调整翻译网页尺寸失败：{error:#}");
+            }
+        });
+        let native = Rc::new(NativeWindow::new(
+            settings,
+            module_generation,
+            generation,
+            host.clone(),
+            resize,
+        )?);
         let mut context = WebContext::new(Some(dir.join("webview/translate")));
         let [width, _] = native.client_size();
         let ipc_host = host.clone();
@@ -56,7 +75,8 @@ impl Window {
             .with_incognito(true)
             .with_devtools(false)
             .with_focused(false)
-            .with_bounds(bounds(0.0, width, 38.0))
+            .with_accept_first_mouse(true)
+            .with_bounds(bounds(0.0, width, f64::from(ipc::TITLEBAR_HEIGHT)))
             .with_navigation_handler(|url| url == "about:blank")
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             .with_ipc_handler(move |request| {
@@ -71,15 +91,17 @@ impl Window {
                     });
                 }
             })
-            .build_as_child(&native)
+            .build_as_child(&*native)
             .context("创建翻译顶栏失败；Windows 请确认已安装 Microsoft Edge WebView2 Runtime")?;
-        #[cfg(windows)]
-        super::windows::install_escape(&toolbar, module_generation, generation, host.clone())?;
+        let toolbar = Rc::new(toolbar);
+        layout.attach(&toolbar, true);
         #[cfg(target_os = "macos")]
         let identifier = crate::data_store_identifier(dir)?;
         Ok(Self {
             tabs: HashMap::new(),
             toolbar,
+            #[cfg(windows)]
+            cache_view: None,
             context,
             native,
             #[cfg(target_os = "macos")]
@@ -87,12 +109,12 @@ impl Window {
             host,
             module_generation,
             generation,
-            toolbar_height: 38.0,
+            layout,
+            active_engine: None,
         })
     }
     fn content_bounds(&self) -> Rect {
-        let [width, height] = self.native.client_size();
-        bounds(self.toolbar_height, width, height - self.toolbar_height)
+        webview_bounds(self.layout.content_bounds(self.native.client_size()))
     }
     fn build_tab(&mut self, engine: &str, url: &str, request: Request) -> Result<Tab> {
         let module_generation = self.module_generation;
@@ -101,23 +123,35 @@ impl Window {
         let load_host = self.host.clone();
         let engine_id = engine.to_string();
         let load_engine = engine.to_string();
-        let current_request = Rc::new(RefCell::new((url.to_string(), request)));
-        let callback_request = current_request.clone();
+        let navigation = Rc::new(RefCell::new(TabNavigation::new(
+            request,
+            engines::engine(engine).unwrap().accepts_text_url(),
+        )));
+        let callback_navigation = navigation.clone();
         let content_bounds = self.content_bounds();
         // 远程网页绝不注册 IPC handler 或宿主命令初始化脚本。
         let builder = WebViewBuilder::new_with_web_context(&mut self.context)
             .with_url(url)
             .with_bounds(content_bounds)
             .with_devtools(false)
-            .with_on_page_load_handler(move |event, url| {
-                let current = callback_request.borrow();
-                if matches!(event, wry::PageLoadEvent::Finished) && current.0 == url {
+            .with_on_page_load_handler(move |event, _url| {
+                let request = {
+                    let mut navigation = callback_navigation.borrow_mut();
+                    match event {
+                        wry::PageLoadEvent::Started => {
+                            navigation.started();
+                            None
+                        }
+                        wry::PageLoadEvent::Finished => navigation.finished(),
+                    }
+                };
+                if let Some(request) = request {
                     load_host.post_event(TranslateEvent::Window {
                         module_generation,
                         generation,
                         event: WindowEvent::NavigateFinished {
                             engine_id: load_engine.clone(),
-                            request: current.1,
+                            request,
                         },
                     });
                 }
@@ -140,14 +174,13 @@ impl Window {
             builder.with_data_store_identifier(self.identifier)
         };
         let webview = builder
-            .build_as_child(&self.native)
+            .build_as_child(&*self.native)
             .context("加载翻译引擎失败；请检查网络与 WebView2 Runtime")?;
-        #[cfg(windows)]
-        super::windows::install_escape(&webview, module_generation, generation, self.host.clone())?;
+        let webview = Rc::new(webview);
+        self.layout.attach(&webview, false);
         Ok(Tab {
             webview,
-            url: url.into(),
-            request: current_request,
+            navigation,
         })
     }
 }
@@ -155,34 +188,65 @@ impl Window {
 impl TranslateWindowHost for Window {
     fn show_or_focus(&mut self) {
         self.native.show();
+        if let Some(tab) = self.active_engine.as_ref().and_then(|id| self.tabs.get(id)) {
+            if let Err(error) = tab.webview.focus() {
+                tracing::warn!("聚焦翻译网页失败：{error:#}");
+            }
+        }
+    }
+    fn is_focused(&self) -> bool {
+        self.native.is_focused()
     }
     fn hide(&mut self) {
         self.native.hide();
     }
+    fn start_drag(&mut self, grab: [f64; 2]) -> bool {
+        self.native.start_drag(grab)
+    }
+    fn poll_drag(&mut self) -> bool {
+        self.native.poll_drag()
+    }
+    fn toggle_maximize(&mut self) {
+        self.native.toggle_maximize();
+    }
+    #[cfg(windows)]
     fn minimize(&mut self) {
         self.native.minimize();
     }
     fn set_pinned(&mut self, pinned: bool) {
         self.native.set_pinned(pinned);
     }
-    fn ensure_tab(&mut self, engine: &str, url: &str, request: Request) -> Result<()> {
+    fn ensure_tab(
+        &mut self,
+        engine: &str,
+        url: &str,
+        text_revision: Option<u64>,
+        request: &mut dyn FnMut() -> Request,
+    ) -> Result<()> {
         if !self.tabs.contains_key(engine) {
-            let tab = self.build_tab(engine, url, request)?;
+            let tab = self.build_tab(engine, url, request())?;
             self.tabs.insert(engine.into(), tab);
-        } else if request.text_revision.is_some() && self.tabs[engine].url != url {
-            self.navigate(engine, url, request)?;
+        } else if self.tabs[engine].navigation.borrow().needs_text(
+            text_revision,
+            engines::engine(engine).unwrap().accepts_text_url(),
+        ) {
+            self.navigate(engine, url, request())?;
+            self.tabs[engine]
+                .navigation
+                .borrow_mut()
+                .applied(text_revision);
         }
         for (id, tab) in &self.tabs {
             tab.webview.set_visible(id == engine)?;
         }
+        self.active_engine = Some(engine.into());
         self.tabs[engine].webview.focus()?;
         Ok(())
     }
     fn navigate(&mut self, engine: &str, url: &str, request: Request) -> Result<()> {
         if let Some(tab) = self.tabs.get_mut(engine) {
-            *tab.request.borrow_mut() = (url.into(), request);
+            tab.navigation.borrow_mut().issued(request);
             tab.webview.load_url(url)?;
-            tab.url = url.into();
         }
         Ok(())
     }
@@ -196,7 +260,16 @@ impl TranslateWindowHost for Window {
         self.tabs.get(engine).and_then(|tab| tab.webview.url().ok())
     }
     fn retain_tabs(&mut self, engines: &[String]) {
-        self.tabs.retain(|id, _| engines.contains(id));
+        self.tabs.retain(|id, tab| {
+            if engines.contains(id) {
+                return true;
+            }
+            // 缓存任务可能还保活该 WebView，关闭时先隐藏，不能覆盖剩余标签。
+            if let Err(error) = tab.webview.set_visible(false) {
+                tracing::warn!("隐藏已关闭标签失败：{error:#}");
+            }
+            false
+        });
     }
     fn sync_toolbar(
         &mut self,
@@ -204,26 +277,19 @@ impl TranslateWindowHost for Window {
         text: Option<&str>,
         notice: Option<&str>,
     ) -> Result<()> {
-        self.toolbar_height = if text.is_some() { 76.0 } else { 38.0 };
+        self.layout.set_toolbar_height(
+            f64::from(ipc::TITLEBAR_HEIGHT) + if text.is_some() { 38.0 } else { 0.0 },
+        );
         let tabs: Vec<_> = settings
             .enabled_engines
             .iter()
             .filter_map(|id| engines::engine(id))
             .map(|engine| serde_json::json!({"id":engine.id,"name":engine.name}))
             .collect();
-        let state = serde_json::json!({"tabs":tabs,"active":settings.active_engine,"pinned":settings.pinned,"text":text.map(|text| text.chars().take(160).collect::<String>()),"notice":notice});
+        let state = serde_json::json!({"platform":if cfg!(target_os = "macos") { "macos" } else { "windows" },"tabs":tabs,"active":settings.active_engine,"pinned":settings.pinned,"text":text.map(|text| text.chars().take(160).collect::<String>()),"notice":notice});
         self.toolbar
             .evaluate_script(&format!("window.render && window.render({state})"))?;
-        self.resize()
-    }
-    fn resize(&mut self) -> Result<()> {
-        let [width, _] = self.native.client_size();
-        self.toolbar
-            .set_bounds(bounds(0.0, width, self.toolbar_height))?;
-        for tab in self.tabs.values() {
-            tab.webview.set_bounds(self.content_bounds())?;
-        }
-        Ok(())
+        self.layout.apply(self.native.client_size())
     }
     fn geometry(&self) -> Option<([f64; 2], [f64; 2])> {
         self.native.geometry()
@@ -259,16 +325,38 @@ impl TranslateWindowHost for Window {
         storage: Arc<crate::StorageCoordinator>,
         host: Arc<dyn HostServices>,
     ) -> Result<u64> {
-        super::windows::clear_cache(
-            &self
-                .tabs
-                .values()
-                .next()
-                .context("请先打开一个翻译引擎")?
-                .webview,
-            generation,
-            storage,
-            host,
-        )
+        let webview = if let Some(tab) = self.tabs.values().next() {
+            tab.webview.clone()
+        } else {
+            if self.cache_view.is_none() {
+                // 获取持久 profile 不需要访问站点，更不能聚焦隐藏窗口。
+                let view = WebViewBuilder::new_with_web_context(&mut self.context)
+                    .with_url("about:blank")
+                    .with_visible(false)
+                    .with_focused(false)
+                    .with_navigation_handler(|url| url == "about:blank")
+                    .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+                    .build_as_child(&*self.native)?;
+                let view = Rc::new(view);
+                self.layout.attach(&view, false);
+                self.cache_view = Some(view);
+            }
+            self.cache_view.as_ref().unwrap().clone()
+        };
+        super::windows::clear_cache(webview, self.native.clone(), generation, storage, host)
+    }
+}
+
+fn webview_bounds(bounds: Bounds) -> Rect {
+    self::bounds(bounds.y, bounds.width, bounds.height)
+}
+impl Surface for WebView {
+    fn set_bounds(&self, bounds: Bounds) -> Result<()> {
+        Ok(WebView::set_bounds(self, webview_bounds(bounds))?)
+    }
+}
+impl Drop for Window {
+    fn drop(&mut self) {
+        self.native.hide();
     }
 }

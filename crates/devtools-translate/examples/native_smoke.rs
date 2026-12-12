@@ -52,6 +52,79 @@ struct Smoke {
     done: Arc<AtomicBool>,
 }
 const TEXT: &str = "Hello 世界 & + / #\ntranslation smoke test";
+
+#[cfg(target_os = "macos")]
+fn verify_native_resize() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    use objc2_foundation::NSSize;
+    let windows = NSApplication::sharedApplication(MainThreadMarker::new().unwrap()).windows();
+    let window = windows
+        .iter()
+        .find(|window| window.title().to_string() == "翻译 · DevTools Hub")
+        .unwrap();
+    assert!(window
+        .styleMask()
+        .contains(objc2_app_kit::NSWindowStyleMask::FullSizeContentView));
+    assert_eq!(
+        window.titleVisibility(),
+        objc2_app_kit::NSWindowTitleVisibility::Hidden
+    );
+    for (width, height) in [(1000.0, 720.0), (800.0, 600.0)] {
+        window.setContentSize(NSSize::new(width, height));
+        // 不推进 ROOT、不消费 GeometryChanged，直接观察原生回调返回后的真实视图。
+        let view = window.contentView().unwrap();
+        assert!(
+            (view.bounds().size.height - window.frame().size.height).abs() < 1.0,
+            "网页内容必须覆盖原生标题栏，不留第二行标题"
+        );
+        for kind in [
+            objc2_app_kit::NSWindowButton::CloseButton,
+            objc2_app_kit::NSWindowButton::MiniaturizeButton,
+            objc2_app_kit::NSWindowButton::ZoomButton,
+        ] {
+            let button = window.standardWindowButton(kind).unwrap();
+            assert!(!button.isHidden());
+            let root = unsafe { view.superview() }.unwrap();
+            let point = button.convertPoint_toView(
+                objc2_foundation::NSPoint::new(
+                    button.bounds().size.width / 2.0,
+                    button.bounds().size.height / 2.0,
+                ),
+                None,
+            );
+            let hit = root.hitTest(point).expect("原生窗口按钮必须可点击");
+            assert!(hit.isDescendantOf(&button), "WebView 不能遮挡原生窗口按钮");
+        }
+        let children = view.subviews();
+        let toolbar = children
+            .iter()
+            .find(|child| (child.frame().size.height - 78.0).abs() < 1.0)
+            .unwrap();
+        let root = unsafe { view.superview() }.unwrap();
+        for x in [120.0, width - 24.0] {
+            let hit = root
+                .hitTest(objc2_foundation::NSPoint::new(x, height - 20.0))
+                .unwrap();
+            assert!(hit.isDescendantOf(&toolbar), "标题栏不能挡住标签或设置操作");
+        }
+        let mut count = 0;
+        for child in children
+            .iter()
+            .filter(|child| child.downcast_ref::<objc2_web_kit::WKWebView>().is_some())
+        {
+            let frame = child.frame();
+            assert!((frame.size.width - width).abs() < 1.0);
+            assert!(
+                (frame.size.height - 78.0).abs() < 1.0
+                    || (frame.size.height - (height - 78.0)).abs() < 1.0
+            );
+            count += 1;
+        }
+        assert_eq!(count, 3, "顶栏、活动标签、隐藏标签都要同步缩放");
+    }
+    println!("PASS: real native resize updates all WebViews before ROOT event processing");
+}
 impl eframe::App for Smoke {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -87,6 +160,44 @@ impl eframe::App for Smoke {
                             .unwrap();
                     }
                     assert_eq!(*self.host.copied.lock().unwrap(), TEXT);
+                    #[cfg(target_os = "macos")]
+                    verify_native_resize();
+                    for engine in ["youdao", "youdao", "bing"] {
+                        self.module
+                            .handle_event(TranslateEvent::Window {
+                                module_generation,
+                                generation,
+                                event: WindowEvent::Toolbar(ToolbarMessage::CloseTab {
+                                    engine_id: engine.into(),
+                                }),
+                            })
+                            .unwrap();
+                    }
+                    assert_eq!(self.module.settings().enabled_engines, ["bing"]);
+                    assert_eq!(self.module.settings().active_engine, "bing");
+                    #[cfg(target_os = "macos")]
+                    {
+                        let windows = objc2_app_kit::NSApplication::sharedApplication(
+                            objc2::MainThreadMarker::new().unwrap(),
+                        )
+                        .windows();
+                        let window = windows
+                            .iter()
+                            .find(|window| window.title().to_string() == "翻译 · DevTools Hub")
+                            .unwrap();
+                        let views = window.contentView().unwrap().subviews();
+                        assert_eq!(
+                            views
+                                .iter()
+                                .filter(|view| view
+                                    .downcast_ref::<objc2_web_kit::WKWebView>()
+                                    .is_some())
+                                .count(),
+                            2,
+                            "关闭标签应释放其 WebView，保留顶栏和最后一页"
+                        );
+                    }
+                    println!("PASS: closing a tab releases its WebView and protects the last tab");
                     self.module.hide().unwrap();
                     self.module.poll();
                     assert!(self.module.pending_text().is_none());
@@ -96,6 +207,7 @@ impl eframe::App for Smoke {
                 } else if self.stage == 1 {
                     assert_ne!(self.first_generation, Some(generation));
                     self.module.clear_storage(StorageClearKind::Cache).unwrap();
+                    assert!(self.module.is_visible(), "清缓存保留已打开窗口");
                     assert!(self.storage.is_busy());
                     // 模拟禁用再启用：旧数据任务仍在宿主持有的协调器中。
                     self.module.shutdown().unwrap();

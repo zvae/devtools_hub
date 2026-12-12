@@ -4,21 +4,48 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use objc2::{
-    define_class, msg_send, rc::Retained, runtime::ProtocolObject, sel, DefinedClass,
-    MainThreadMarker, MainThreadOnly,
+    define_class, msg_send, rc::Retained, runtime::ProtocolObject, DefinedClass, MainThreadMarker,
+    MainThreadOnly,
 };
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSEvent, NSEventType, NSWindow, NSWindowDelegate,
-    NSWindowStyleMask,
+    NSApplication, NSBackingStoreType, NSEvent, NSScreen, NSWindow, NSWindowButton,
+    NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{
     NSDate, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSProcessInfo, NSRect, NSSet,
-    NSSize, NSString, NSUUID,
+    NSSize, NSString, NSUserDefaults, NSUUID,
 };
 use raw_window_handle::{
     AppKitWindowHandle, HandleError, HasWindowHandle, RawWindowHandle, WindowHandle,
 };
-use std::{path::Path, ptr::NonNull, sync::Arc};
+use std::{cell::Cell, path::Path, ptr::NonNull, sync::Arc};
+
+fn align_window_buttons(window: &NSWindow) {
+    let center_y = window.frame().size.height - f64::from(crate::ipc::TITLEBAR_HEIGHT) / 2.0;
+    for kind in [
+        NSWindowButton::CloseButton,
+        NSWindowButton::MiniaturizeButton,
+        NSWindowButton::ZoomButton,
+    ] {
+        let Some(button) = window.standardWindowButton(kind) else {
+            continue;
+        };
+        // 主线程持有 NSWindow；标准按钮及其父视图在本次布局期间保持存活。
+        let Some(parent) = (unsafe { button.superview() }) else {
+            continue;
+        };
+        let visual = button.convertRect_toView(button.bounds(), None);
+        let delta = center_y - (visual.origin.y + visual.size.height / 2.0);
+        let mut origin = button.frame().origin;
+        origin.y += if parent.isFlipped() { -delta } else { delta };
+        if origin.y >= 0.0
+            && origin.y + button.frame().size.height <= parent.bounds().size.height
+            && delta.abs() > 0.25
+        {
+            button.setFrameOrigin(origin);
+        }
+    }
+}
 
 pub fn availability() -> Result<()> {
     anyhow::ensure!(
@@ -35,6 +62,7 @@ struct Callbacks {
     host: Arc<dyn HostServices>,
     module_generation: u64,
     generation: u64,
+    resize: super::ResizeCallback,
 }
 impl Callbacks {
     fn post(&self, event: WindowEvent) {
@@ -45,27 +73,6 @@ impl Callbacks {
         });
     }
 }
-
-define_class!(
-    #[unsafe(super(NSWindow))]
-    #[thread_kind = MainThreadOnly]
-    #[ivars = Callbacks]
-    #[name = "DevToolsTranslateWindow"]
-    struct TranslateNSWindow;
-    impl TranslateNSWindow {
-        #[unsafe(method(sendEvent:))]
-        fn send_event(&self, event: &NSEvent) {
-            if event.r#type() == NSEventType::KeyDown && event.keyCode() == 53 {
-                // Esc 先交给正在组词的输入法，避免取消候选词时关闭窗口。
-                let composing = self.firstResponder().is_some_and(|responder| {
-                    responder.respondsToSelector(sel!(hasMarkedText)) && unsafe { msg_send![&*responder, hasMarkedText] }
-                });
-                if !composing { self.ivars().post(WindowEvent::Close); return; }
-            }
-            unsafe { let _: () = msg_send![super(self), sendEvent: event]; }
-        }
-    }
-);
 
 define_class!(
     #[unsafe(super(NSObject))]
@@ -81,7 +88,16 @@ define_class!(
             false
         }
         #[unsafe(method(windowDidResize:))]
-        fn resized(&self, _notification: &NSNotification) {
+        fn resized(&self, notification: &NSNotification) {
+            if let Some(object) = notification.object() {
+                if let Some(window) = object.downcast_ref::<NSWindow>() {
+                    align_window_buttons(window);
+                    if let Some(view) = window.contentView() {
+                        let size = view.bounds().size;
+                        (self.ivars().resize)([size.width, size.height]);
+                    }
+                }
+            }
             self.ivars().post(WindowEvent::GeometryChanged);
         }
         #[unsafe(method(windowDidMove:))]
@@ -92,8 +108,9 @@ define_class!(
 );
 
 pub(super) struct NativeWindow {
-    window: Retained<TranslateNSWindow>,
+    window: Retained<NSWindow>,
     _delegate: Retained<Delegate>,
+    drag_grab: Cell<Option<[f64; 2]>>,
 }
 
 impl NativeWindow {
@@ -102,6 +119,7 @@ impl NativeWindow {
         module_generation: u64,
         generation: u64,
         host: Arc<dyn HostServices>,
+        resize: super::ResizeCallback,
     ) -> Result<Self> {
         availability()?;
         let mtm = MainThreadMarker::new().context("翻译窗口必须在主线程创建")?;
@@ -110,19 +128,24 @@ impl NativeWindow {
         let style = NSWindowStyleMask::Titled
             | NSWindowStyleMask::Closable
             | NSWindowStyleMask::Miniaturizable
-            | NSWindowStyleMask::Resizable;
-        let allocated = TranslateNSWindow::alloc(mtm).set_ivars(Callbacks {
-            host: host.clone(),
-            module_generation,
-            generation,
-        });
-        let window: Retained<TranslateNSWindow> = unsafe {
-            msg_send![super(allocated), initWithContentRect: rect, styleMask: style, backing: NSBackingStoreType::Buffered, defer: false]
+            | NSWindowStyleMask::Resizable
+            | NSWindowStyleMask::FullSizeContentView;
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                rect,
+                style,
+                NSBackingStoreType::Buffered,
+                false,
+            )
         };
         unsafe {
             window.setReleasedWhenClosed(false);
         }
         window.setTitle(&NSString::from_str("翻译 · DevTools Hub"));
+        window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        window.setTitlebarAppearsTransparent(true);
+        window.setMovableByWindowBackground(false);
         window.setContentMinSize(NSSize::new(640.0, 460.0));
         let size = window.frame().size;
         let area = host.cursor_monitor();
@@ -150,12 +173,14 @@ impl NativeWindow {
             host,
             module_generation,
             generation,
+            resize,
         });
         let delegate: Retained<Delegate> = unsafe { msg_send![super(delegate), init] };
         window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         let this = Self {
             window,
             _delegate: delegate,
+            drag_grab: Cell::new(None),
         };
         this.set_pinned(settings.pinned);
         Ok(this)
@@ -164,12 +189,72 @@ impl NativeWindow {
         NSApplication::sharedApplication(MainThreadMarker::new().unwrap()).activate();
         self.window.deminiaturize(None);
         self.window.makeKeyAndOrderFront(None);
+        align_window_buttons(&self.window);
+    }
+    pub fn is_focused(&self) -> bool {
+        !self.window.isMiniaturized()
+            && self.window.isKeyWindow()
+            && NSApplication::sharedApplication(MainThreadMarker::new().unwrap()).isActive()
     }
     pub fn hide(&self) {
+        self.drag_grab.set(None);
         self.window.orderOut(None);
     }
-    pub fn minimize(&self) {
-        self.window.miniaturize(None);
+    pub fn start_drag(&self, grab: [f64; 2]) -> bool {
+        if NSEvent::pressedMouseButtons() & 1 == 0 || !self.window.isVisible() {
+            return false;
+        }
+        self.drag_grab.set(Some(grab));
+        self.poll_drag()
+    }
+    pub fn poll_drag(&self) -> bool {
+        let Some([x, y]) = self.drag_grab.get() else {
+            return false;
+        };
+        if NSEvent::pressedMouseButtons() & 1 == 0 || !self.window.isVisible() {
+            self.drag_grab.set(None);
+            return false;
+        }
+        let mouse = NSEvent::mouseLocation();
+        let mtm = MainThreadMarker::new().unwrap();
+        let screen = NSScreen::screens(mtm)
+            .iter()
+            .find(|screen| {
+                let rect = screen.frame();
+                mouse.x >= rect.origin.x
+                    && mouse.x < rect.origin.x + rect.size.width
+                    && mouse.y >= rect.origin.y
+                    && mouse.y < rect.origin.y + rect.size.height
+            })
+            .or_else(|| self.window.screen());
+        let scale = screen
+            .as_ref()
+            .map_or(self.window.backingScaleFactor(), |screen| {
+                screen.backingScaleFactor()
+            });
+        let mut frame = self.window.frame();
+        frame.origin = NSPoint::new(
+            ((mouse.x - x) * scale).round() / scale,
+            ((mouse.y + y - frame.size.height) * scale).round() / scale,
+        );
+        let frame = self
+            .window
+            .constrainFrameRect_toScreen(frame, screen.as_deref());
+        if self.window.frame().origin != frame.origin {
+            self.window.setFrameOrigin(frame.origin);
+        }
+        true
+    }
+    pub fn toggle_maximize(&self) {
+        self.drag_grab.set(None);
+        let action = NSUserDefaults::standardUserDefaults()
+            .stringForKey(&NSString::from_str("AppleActionOnDoubleClick"))
+            .map(|action| action.to_string());
+        match action.as_deref() {
+            Some("Minimize") => self.window.miniaturize(None),
+            Some("None") => {}
+            _ => self.window.performZoom(None),
+        }
     }
     pub fn set_pinned(&self, pinned: bool) {
         self.window.setLevel(if pinned { 3 } else { 0 });

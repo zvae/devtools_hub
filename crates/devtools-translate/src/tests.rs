@@ -6,6 +6,7 @@ struct Host {
     copies: Mutex<Vec<String>>,
     visibility: Mutex<Vec<bool>>,
     delays: Mutex<Vec<Duration>>,
+    panel_hides: Mutex<usize>,
 }
 impl HostServices for Host {
     fn post_event(&self, _: TranslateEvent) {}
@@ -23,6 +24,9 @@ impl HostServices for Host {
         self.visibility.lock().unwrap().push(visible);
     }
     fn ensure_edit_menu(&self) {}
+    fn hide_shared_panel(&self) {
+        *self.panel_hides.lock().unwrap() += 1;
+    }
     fn cursor_monitor(&self) -> Option<[f64; 4]> {
         None
     }
@@ -32,15 +36,55 @@ struct Trace {
     engines: Vec<String>,
     text: Option<String>,
     destroyed: bool,
+    focused: bool,
+    notice: Option<String>,
+    tabs: std::collections::HashMap<String, state::TabNavigation>,
+    requests: Vec<(String, Request)>,
+    toolbar_syncs: usize,
 }
 struct MockWindow(Arc<Mutex<Trace>>);
 impl TranslateWindowHost for MockWindow {
-    fn show_or_focus(&mut self) {}
-    fn hide(&mut self) {}
+    fn show_or_focus(&mut self) {
+        self.0.lock().unwrap().focused = true;
+    }
+    fn is_focused(&self) -> bool {
+        self.0.lock().unwrap().focused
+    }
+    fn hide(&mut self) {
+        self.0.lock().unwrap().focused = false;
+    }
+    fn start_drag(&mut self, _: [f64; 2]) -> bool {
+        false
+    }
+    fn poll_drag(&mut self) -> bool {
+        false
+    }
+    fn toggle_maximize(&mut self) {}
+    #[cfg(windows)]
     fn minimize(&mut self) {}
     fn set_pinned(&mut self, _: bool) {}
-    fn ensure_tab(&mut self, engine: &str, _: &str, _: Request) -> Result<()> {
-        self.0.lock().unwrap().engines.push(engine.into());
+    fn ensure_tab(
+        &mut self,
+        engine: &str,
+        _: &str,
+        revision: Option<u64>,
+        request: &mut dyn FnMut() -> Request,
+    ) -> Result<()> {
+        let mut trace = self.0.lock().unwrap();
+        let accepts_text = engines::engine(engine).unwrap().accepts_text_url();
+        if trace
+            .tabs
+            .get(engine)
+            .is_none_or(|tab| tab.needs_text(revision, accepts_text))
+        {
+            let request = request();
+            trace.requests.push((engine.into(), request));
+            trace.tabs.insert(
+                engine.into(),
+                state::TabNavigation::new(request, accepts_text),
+            );
+        }
+        trace.engines.push(engine.into());
         Ok(())
     }
     fn navigate(&mut self, _: &str, _: &str, _: Request) -> Result<()> {
@@ -52,17 +96,23 @@ impl TranslateWindowHost for MockWindow {
     fn current_url(&self, _: &str) -> Option<String> {
         None
     }
-    fn retain_tabs(&mut self, _: &[String]) {}
+    fn retain_tabs(&mut self, engines: &[String]) {
+        self.0
+            .lock()
+            .unwrap()
+            .tabs
+            .retain(|id, _| engines.contains(id));
+    }
     fn sync_toolbar(
         &mut self,
         _: &TranslateSettings,
         text: Option<&str>,
-        _: Option<&str>,
+        notice: Option<&str>,
     ) -> Result<()> {
-        self.0.lock().unwrap().text = text.map(String::from);
-        Ok(())
-    }
-    fn resize(&mut self) -> Result<()> {
+        let mut trace = self.0.lock().unwrap();
+        trace.text = text.map(String::from);
+        trace.notice = notice.map(String::from);
+        trace.toolbar_syncs += 1;
         Ok(())
     }
     fn geometry(&self) -> Option<([f64; 2], [f64; 2])> {
@@ -202,4 +252,209 @@ fn cache_completion_releases_temporary_hidden_window() {
         .unwrap();
     assert!(trace.lock().unwrap().destroyed);
     assert!(module.window.is_none());
+}
+
+#[test]
+fn activation_hides_panel_and_toggles_only_focused_textless_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Arc::new(Host::default());
+    let mut module = TranslateModule::new(dir.path(), host.clone(), Arc::default()).unwrap();
+    let trace = Arc::new(Mutex::new(Trace::default()));
+    module.window = Some(Box::new(MockWindow(trace.clone())));
+    module.activate(None).unwrap();
+    assert!(module.is_visible());
+    assert_eq!(*host.panel_hides.lock().unwrap(), 1);
+    module.activate(None).unwrap();
+    assert!(!module.is_visible());
+    module.activate(None).unwrap();
+    trace.lock().unwrap().focused = false;
+    module.activate(None).unwrap();
+    assert!(module.is_visible(), "失焦窗口应该前置");
+    module.activate(Some("new selection".into())).unwrap();
+    assert!(module.is_visible(), "新选区不执行热键收起");
+    assert_eq!(module.pending_text().unwrap().text, "new selection");
+}
+
+#[test]
+fn idle_expiry_does_not_drop_window_while_cache_task_is_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Arc::new(Host::default());
+    let storage = Arc::new(StorageCoordinator::default());
+    let mut module = TranslateModule::new(dir.path(), host.clone(), storage.clone()).unwrap();
+    let trace = Arc::new(Mutex::new(Trace::default()));
+    module.window = Some(Box::new(MockWindow(trace.clone())));
+    module.settings.idle_seconds = 0;
+    let (task, _) = storage.begin().unwrap();
+    module.clearing = Some(task);
+    module.hide().unwrap();
+    module.poll();
+    assert!(!trace.lock().unwrap().destroyed);
+    assert!(storage.is_busy());
+    storage.complete(task);
+    module
+        .handle_event(TranslateEvent::StorageCleared {
+            module_generation: module.module_generation,
+            task_id: task,
+            kind: StorageClearKind::Cache,
+            error: None,
+        })
+        .unwrap();
+    assert!(trace.lock().unwrap().destroyed);
+    assert_eq!(
+        module.notice.as_deref(),
+        Some(StorageClearKind::Cache.success_message())
+    );
+}
+
+#[test]
+fn visible_error_is_shown_in_toolbar_without_hiding_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut module =
+        TranslateModule::new(dir.path(), Arc::new(Host::default()), Arc::default()).unwrap();
+    let trace = Arc::new(Mutex::new(Trace::default()));
+    module.window = Some(Box::new(MockWindow(trace.clone())));
+    module.show(None).unwrap();
+    module.report_error("复制失败，请重试");
+    assert!(module.is_visible());
+    assert_eq!(
+        trace.lock().unwrap().notice.as_deref(),
+        Some("复制失败，请重试")
+    );
+}
+
+#[test]
+fn switching_back_to_loading_tab_preserves_expected_request_and_completion() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut module =
+        TranslateModule::new(dir.path(), Arc::new(Host::default()), Arc::default()).unwrap();
+    let trace = Arc::new(Mutex::new(Trace::default()));
+    module.window = Some(Box::new(MockWindow(trace.clone())));
+    module.settings.enabled_engines = vec!["bing".into(), "youdao".into()];
+    module.settings.active_engine = "bing".into();
+    module.show(Some("hello".into())).unwrap();
+    let first = trace.lock().unwrap().requests[0].1;
+    for engine in ["youdao", "bing"] {
+        module
+            .toolbar(ToolbarMessage::Select {
+                engine_id: engine.into(),
+            })
+            .unwrap();
+    }
+    assert_eq!(
+        trace.lock().unwrap().requests.len(),
+        2,
+        "切回加载中的标签不应分配新请求"
+    );
+    let syncs = trace.lock().unwrap().toolbar_syncs;
+    module
+        .handle_event(TranslateEvent::Window {
+            module_generation: module.module_generation,
+            generation: module.session.generation,
+            event: WindowEvent::NavigateFinished {
+                engine_id: "bing".into(),
+                request: first,
+            },
+        })
+        .unwrap();
+    assert_eq!(
+        trace.lock().unwrap().toolbar_syncs,
+        syncs + 1,
+        "最初导航的完成事件必须被接受"
+    );
+    module.show(Some("hello".into())).unwrap();
+    let second = trace.lock().unwrap().requests[2].1;
+    assert_ne!(first, second, "同文新选区仍要产生新的导航请求");
+    let mut settings = module.settings().clone();
+    settings.idle_seconds += 1;
+    module.update_settings(settings).unwrap();
+    assert_eq!(
+        trace.lock().unwrap().requests.len(),
+        3,
+        "仅更新设置也不能覆盖在途请求"
+    );
+    assert!(module
+        .session
+        .accepts(module.session.generation, "bing", second));
+    assert!(!module
+        .session
+        .accepts(module.session.generation, "bing", first));
+}
+
+#[test]
+fn closing_active_tab_switches_neighbor_and_rejects_closed_tab_callbacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut module =
+        TranslateModule::new(dir.path(), Arc::new(Host::default()), Arc::default()).unwrap();
+    let trace = Arc::new(Mutex::new(Trace::default()));
+    module.window = Some(Box::new(MockWindow(trace.clone())));
+    module.show(Some("保留这段原文".into())).unwrap();
+    let old = trace.lock().unwrap().requests[0].1;
+    module
+        .toolbar(ToolbarMessage::CloseTab {
+            engine_id: "youdao".into(),
+        })
+        .unwrap();
+    assert_eq!(module.settings.active_engine, "tencent");
+    assert!(!trace.lock().unwrap().tabs.contains_key("youdao"));
+    assert!(trace.lock().unwrap().tabs.contains_key("tencent"));
+    module
+        .handle_event(TranslateEvent::Window {
+            module_generation: module.module_generation,
+            generation: module.session.generation,
+            event: WindowEvent::ScriptFinished {
+                engine_id: "youdao".into(),
+                request: old,
+                filled: true,
+            },
+        })
+        .unwrap();
+    assert_eq!(module.pending_text().unwrap().text, "保留这段原文");
+    assert_eq!(
+        TranslateSettings::load(dir.path()).unwrap(),
+        module.settings
+    );
+}
+
+#[test]
+fn closing_background_tab_is_idempotent_and_last_tab_is_protected_in_backend() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut module =
+        TranslateModule::new(dir.path(), Arc::new(Host::default()), Arc::default()).unwrap();
+    let trace = Arc::new(Mutex::new(Trace::default()));
+    module.window = Some(Box::new(MockWindow(trace.clone())));
+    module.show(None).unwrap();
+    module
+        .toolbar(ToolbarMessage::Select {
+            engine_id: "tencent".into(),
+        })
+        .unwrap();
+    let active_request = trace.lock().unwrap().requests[1].1;
+    let focus_changes = trace.lock().unwrap().engines.len();
+    for engine in ["youdao", "youdao", "sogou", "tencent", "tencent"] {
+        module
+            .toolbar(ToolbarMessage::CloseTab {
+                engine_id: engine.into(),
+            })
+            .unwrap();
+    }
+    assert_eq!(module.settings.enabled_engines, ["tencent"]);
+    assert_eq!(module.settings.active_engine, "tencent");
+    assert_eq!(
+        trace.lock().unwrap().engines.len(),
+        focus_changes,
+        "关闭后台标签不切换页面"
+    );
+    assert_eq!(
+        trace.lock().unwrap().requests.len(),
+        2,
+        "不能打断剩余标签的请求"
+    );
+    assert!(trace.lock().unwrap().tabs.contains_key("tencent"));
+    assert!(module
+        .session
+        .accepts(module.session.generation, "tencent", active_request));
+    assert_eq!(
+        TranslateSettings::load(dir.path()).unwrap().enabled_engines,
+        ["tencent"]
+    );
 }

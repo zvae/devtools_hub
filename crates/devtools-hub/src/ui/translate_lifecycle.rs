@@ -30,7 +30,8 @@ impl HubApp {
             return;
         }
         self.sync_translate_module();
-        let result = self.translate.as_mut().map(|module| module.show(text));
+        self.startup_hide_pending = false;
+        let result = self.translate.as_mut().map(|module| module.activate(text));
         if let Some(Err(error)) = result {
             self.translate_error(error);
         }
@@ -59,8 +60,13 @@ impl HubApp {
         }
     }
     fn translate_error(&mut self, error: anyhow::Error) {
-        // 仅原生翻译窗口可见时也能看到错误，不能把提示留在隐藏的主面板。
         tracing::warn!("翻译：{error:#}");
+        if let Some(module) = &mut self.translate {
+            if module.is_visible() {
+                module.report_error(&format!("{error:#}"));
+                return;
+            }
+        }
         crate::controller::show_panel(&self.shared, true);
         self.show_toast(format!("翻译：{error:#}"));
     }

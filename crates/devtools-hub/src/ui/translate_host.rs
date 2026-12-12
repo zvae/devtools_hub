@@ -81,6 +81,11 @@ impl HostServices for TranslateHost {
         self.translate_visible.store(visible, Ordering::Relaxed);
         self.sync_dock();
     }
+    fn hide_shared_panel(&self) {
+        if platform::panel::is_visible() {
+            platform::panel::hide(false);
+        }
+    }
     fn ensure_edit_menu(&self) {
         #[cfg(target_os = "macos")]
         {
@@ -92,39 +97,81 @@ impl HostServices for TranslateHost {
             };
             let app = NSApplication::sharedApplication(mtm);
             let menu = app.mainMenu().unwrap_or_else(|| NSMenu::new(mtm));
-            // 不替换已有主菜单，避免破坏 eframe 的其他项目。
-            if menu.itemWithTitle(&NSString::from_str("编辑")).is_some() {
-                return;
+            if menu.numberOfItems() == 0 {
+                // AppKit 将第 0 项视为应用菜单，不能直接放编辑菜单。
+                let application = NSMenuItem::new(mtm);
+                application.setTitle(&NSString::from_str("DevTools Hub"));
+                let submenu =
+                    NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("DevTools Hub"));
+                application.setSubmenu(Some(&submenu));
+                menu.addItem(&application);
             }
-            let edit = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("编辑"));
-            for (label, action, key, shift) in [
-                ("撤销", sel!(undo:), "z", false),
-                ("重做", sel!(redo:), "z", true),
-                ("剪切", sel!(cut:), "x", false),
-                ("复制", sel!(copy:), "c", false),
-                ("粘贴", sel!(paste:), "v", false),
-                ("全选", sel!(selectAll:), "a", false),
-            ] {
-                let item = unsafe {
+            // 菜单分别补齐；编辑菜单已存在也必须检查关闭窗口快捷键。
+            if menu.itemWithTitle(&NSString::from_str("编辑")).is_none() {
+                let edit = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("编辑"));
+                for (label, action, key, shift) in [
+                    ("撤销", sel!(undo:), "z", false),
+                    ("重做", sel!(redo:), "z", true),
+                    ("剪切", sel!(cut:), "x", false),
+                    ("复制", sel!(copy:), "c", false),
+                    ("粘贴", sel!(paste:), "v", false),
+                    ("全选", sel!(selectAll:), "a", false),
+                ] {
+                    let item = unsafe {
+                        NSMenuItem::initWithTitle_action_keyEquivalent(
+                            NSMenuItem::alloc(mtm),
+                            &NSString::from_str(label),
+                            Some(action),
+                            &NSString::from_str(key),
+                        )
+                    };
+                    if shift {
+                        item.setKeyEquivalentModifierMask(
+                            objc2_app_kit::NSEventModifierFlags::Command
+                                | objc2_app_kit::NSEventModifierFlags::Shift,
+                        );
+                    }
+                    edit.addItem(&item);
+                }
+                let item = NSMenuItem::new(mtm);
+                item.setTitle(&NSString::from_str("编辑"));
+                item.setSubmenu(Some(&edit));
+                menu.addItem(&item);
+            }
+            let windows = app
+                .windowsMenu()
+                .or_else(|| {
+                    menu.itemWithTitle(&NSString::from_str("窗口"))
+                        .or_else(|| menu.itemWithTitle(&NSString::from_str("Window")))
+                        .and_then(|item| item.submenu())
+                })
+                .unwrap_or_else(|| {
+                    let windows =
+                        NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("窗口"));
+                    let item = NSMenuItem::new(mtm);
+                    item.setTitle(&NSString::from_str("窗口"));
+                    item.setSubmenu(Some(&windows));
+                    menu.addItem(&item);
+                    windows
+                });
+            if !windows.itemArray().iter().any(|item| {
+                item.action() == Some(sel!(performClose:))
+                    && item.keyEquivalent().to_string() == "w"
+                    && item.keyEquivalentModifierMask()
+                        == objc2_app_kit::NSEventModifierFlags::Command
+            }) {
+                let close = unsafe {
                     NSMenuItem::initWithTitle_action_keyEquivalent(
                         NSMenuItem::alloc(mtm),
-                        &NSString::from_str(label),
-                        Some(action),
-                        &NSString::from_str(key),
+                        &NSString::from_str("关闭窗口"),
+                        Some(sel!(performClose:)),
+                        &NSString::from_str("w"),
                     )
                 };
-                if shift {
-                    item.setKeyEquivalentModifierMask(
-                        objc2_app_kit::NSEventModifierFlags::Command
-                            | objc2_app_kit::NSEventModifierFlags::Shift,
-                    );
-                }
-                edit.addItem(&item);
+                close.setKeyEquivalentModifierMask(objc2_app_kit::NSEventModifierFlags::Command);
+                windows.addItem(&close);
             }
-            let item = NSMenuItem::new(mtm);
-            item.setTitle(&NSString::from_str("编辑"));
-            item.setSubmenu(Some(&edit));
-            menu.addItem(&item);
+            app.setWindowsMenu(Some(&windows));
             app.setMainMenu(Some(&menu));
         }
     }

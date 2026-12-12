@@ -15,6 +15,41 @@ pub struct Request {
     pub text_revision: Option<u64>,
 }
 
+/// 文本是否已提交给标签与网页当前地址相互独立，登录跳转不改变已带入版本。
+pub(crate) struct TabNavigation {
+    applied_text_revision: Option<u64>,
+    issued: Request,
+    loading: Option<Request>,
+}
+impl TabNavigation {
+    pub fn new(request: Request, accepts_text: bool) -> Self {
+        Self {
+            applied_text_revision: if accepts_text {
+                request.text_revision
+            } else {
+                None
+            },
+            issued: request,
+            loading: None,
+        }
+    }
+    pub fn needs_text(&self, revision: Option<u64>, accepts_text: bool) -> bool {
+        accepts_text && revision.is_some() && self.applied_text_revision != revision
+    }
+    pub fn issued(&mut self, request: Request) {
+        self.issued = request;
+    }
+    pub fn applied(&mut self, revision: Option<u64>) {
+        self.applied_text_revision = revision;
+    }
+    pub fn started(&mut self) {
+        self.loading = Some(self.issued);
+    }
+    pub fn finished(&mut self) -> Option<Request> {
+        self.loading.take()
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Session {
     pub generation: u64,
@@ -96,6 +131,39 @@ pub fn data_store_identifier(dir: &Path) -> anyhow::Result<[u8; 16]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn text_revisions_preserve_login_and_reapply_identical_new_selections() {
+        let old = Request {
+            id: 1,
+            text_revision: Some(1),
+        };
+        let mut navigation = TabNavigation::new(old, true);
+        navigation.issued(Request { id: 2, ..old }); // OAuth，不改变带入版本
+        assert!(!navigation.needs_text(Some(1), true));
+        assert!(navigation.needs_text(Some(2), true)); // 相同文本的新选区也必须重新带入
+        assert!(!navigation.needs_text(Some(2), false)); // 国内 SPA 不因选词反复加载
+        navigation.applied(Some(2));
+        assert!(!navigation.needs_text(Some(2), true));
+    }
+    #[test]
+    fn redirect_completion_keeps_the_request_captured_at_load_start() {
+        let first = Request {
+            id: 1,
+            text_revision: Some(1),
+        };
+        let second = Request {
+            id: 2,
+            text_revision: Some(2),
+        };
+        let mut navigation = TabNavigation::new(first, true);
+        navigation.started();
+        navigation.issued(second);
+        // Finished 不再对重定向后的 URL 做相等比较，也不盗用后发请求。
+        assert_eq!(navigation.finished(), Some(first));
+        navigation.started();
+        assert_eq!(navigation.finished(), Some(second));
+        assert_eq!(navigation.finished(), None);
+    }
     #[test]
     fn late_callbacks_cannot_clear_new_selection_or_recycled_tabs() {
         let mut session = Session::default();

@@ -12,6 +12,14 @@ pub enum StorageClearKind {
     Cache,
     All,
 }
+impl StorageClearKind {
+    pub fn success_message(self) -> &'static str {
+        match self {
+            Self::Cache => "缓存已清除，登录态已保留",
+            Self::All => "全部翻译网页数据已重置",
+        }
+    }
+}
 
 struct Task {
     id: u64,
@@ -65,10 +73,11 @@ impl StorageCoordinator {
         if !task.as_ref().is_some_and(|task| task.id == id) {
             return;
         }
-        *self.result.lock().unwrap() = Some(error.clone().unwrap_or_else(|| match kind {
-            StorageClearKind::Cache => "缓存已清除，登录态已保留".into(),
-            StorageClearKind::All => "全部翻译网页数据已重置".into(),
-        }));
+        *self.result.lock().unwrap() = Some(
+            error
+                .clone()
+                .unwrap_or_else(|| kind.success_message().into()),
+        );
         *task = None;
         drop(task);
         host.post_event(TranslateEvent::StorageCleared {

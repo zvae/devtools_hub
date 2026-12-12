@@ -1,25 +1,50 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-src 'none'">
 <style>
-:root{color-scheme:light dark;font:12px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#f5f6fa;color:#262a35;--line:#dddfe7;--accent:#5267dc;--hover:#e8eaf3}
-*{box-sizing:border-box}body{margin:0;overflow:hidden;user-select:none}header{height:38px;display:flex;align-items:center;gap:3px;padding:0 8px;border-bottom:1px solid var(--line)}nav{display:flex;flex:1;overflow:auto;scrollbar-width:none;gap:2px}button{border:0;background:transparent;color:inherit;cursor:pointer;border-radius:6px;height:28px;padding:0 9px;white-space:nowrap;font:inherit}button:hover{background:var(--hover)}button.active{background:var(--accent);color:white}#tools{display:flex;gap:1px}#tools button{font-size:16px;padding:0;width:29px}#pin svg{width:16px;height:16px;vertical-align:middle;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}#pending{height:38px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--line)}#pending[hidden]{display:none}#preview{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;color:var(--accent);user-select:text}#copy{color:var(--accent);font-weight:600}#notice{font-size:11px;color:var(--accent);max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-@media(prefers-color-scheme:dark){:root{background:#22242c;color:#eceef5;--line:#3b3e49;--accent:#8394ff;--hover:#363944}button.active{color:#141722}}
+:root{color-scheme:light dark;font:12px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#f3f4f8;color:#262a35;--line:#dfe2eb;--accent:#5267dc;--hover:#e6e9f2;--tab:#fff}
+*{box-sizing:border-box}body{margin:0;overflow:hidden;user-select:none}header{height:40px;display:flex;align-items:center;gap:8px;padding:0 8px 0 84px;border-bottom:1px solid var(--line)}:root[data-platform="windows"] header{padding-left:8px;padding-right:0;gap:6px}
+nav{display:flex;flex:1;min-width:0;align-self:stretch;align-items:center;overflow:auto;scrollbar-width:none;gap:3px}button{border:0;background:transparent;color:inherit;cursor:pointer;border-radius:6px;height:30px;padding:0 11px;white-space:nowrap;font:inherit}button:hover{background:var(--hover)}.tab{position:relative;display:flex;align-items:center;flex-shrink:0;height:30px;border-radius:6px;color:inherit}.tab:hover{background:var(--hover)}.tab.active{background:var(--tab);color:var(--accent);box-shadow:0 1px 3px #18244312}.tab.active::after{content:"";position:absolute;bottom:2px;left:12px;right:12px;height:2px;background:var(--accent);border-radius:2px;pointer-events:none}.tab-select{font-weight:500;padding-right:7px}.tab-select:hover{background:transparent}.tab-close{display:grid;place-items:center;flex-shrink:0;width:20px;height:20px;margin-right:5px;padding:0;border-radius:4px}.tab-close svg{width:11px;height:11px}.tab-close:not(:disabled):hover{background:var(--line)}.tab-close:disabled{opacity:.25;cursor:not-allowed}.tab-close:disabled:hover{background:transparent}#tools{display:flex;align-items:center;gap:2px}#tools button{padding:0;width:30px}svg{width:16px;height:16px;vertical-align:middle;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}#pin.active{background:var(--hover);color:var(--accent)}
+#window-controls{display:none;align-self:stretch;margin-left:6px;border-left:1px solid var(--line)}:root[data-platform="windows"] #window-controls{display:flex}#window-controls button{width:44px;height:100%;padding:0;border-radius:0}#window-controls button:last-child:hover{background:#c42b1c;color:white}#window-controls svg{width:12px;height:12px;stroke-width:1.3}
+#pending{height:38px;display:flex;align-items:center;gap:8px;padding:0 12px;background:var(--tab);border-bottom:1px solid var(--line)}#pending[hidden]{display:none}#preview{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;color:var(--accent);user-select:text}#copy{color:var(--accent);font-weight:600}#notice{font-size:11px;color:var(--accent);max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(prefers-color-scheme:dark){:root{background:#22242c;color:#eceef5;--line:#373b47;--accent:#a0afff;--hover:#343947;--tab:#303542}}
 </style>
-<header><nav id="tabs"></nav><span id="notice" role="status"></span><div id="tools">
-<button title="刷新" data-action="refresh">↻</button><button title="在浏览器中打开" data-action="open_browser">↗</button><button title="选择翻译引擎" data-action="settings">⚙</button><button id="pin" title="窗口置顶" data-action="toggle_pin" aria-pressed="false"><svg viewBox="0 0 20 20"><path d="m7 3 7 0-1 5 3 3H5l3-3-1-5Zm3 8v6"/></svg></button><button title="最小化" data-action="minimize">−</button><button title="关闭 · 闲置后释放资源" data-action="close">×</button>
+<header id="titlebar"><nav id="tabs" aria-label="翻译引擎"></nav><span id="notice" role="status"></span><div id="tools">
+<button title="刷新" data-action="refresh" aria-label="刷新"><svg viewBox="0 0 20 20"><path d="M15.8 6A6.5 6.5 0 1 0 16 13M16 2v5h-5"/></svg></button>
+<button title="在浏览器中打开" data-action="open_browser" aria-label="在浏览器中打开"><svg viewBox="0 0 20 20"><path d="M7 4H4v12h12v-3M10 4h6v6M16 4l-8 8"/></svg></button>
+<button title="选择翻译引擎" data-action="settings" aria-label="设置"><svg viewBox="0 0 20 20"><path d="m8 2-.5 2-2 .9-1.8-.6-1.4 2.4 1.5 1.4V11l-1.5 1.4 1.4 2.4 1.8-.6 2 .9.5 2h2.8l.5-2 2-.9 1.8.6 1.4-2.4-1.5-1.4V8.1l1.5-1.4-1.4-2.4-1.8.6-2-.9-.5-2Z"/><circle cx="9.4" cy="9.5" r="2.5"/></svg></button>
+<button id="pin" title="窗口置顶" data-action="toggle_pin" aria-label="窗口置顶" aria-pressed="false"><svg viewBox="0 0 20 20"><path d="m7 3 7 0-1 5 3 3H5l3-3-1-5Zm3 8v6"/></svg></button>
+</div><div id="window-controls">
+<button title="最小化" data-action="minimize" aria-label="最小化"><svg viewBox="0 0 16 16"><path d="M3 8h10"/></svg></button>
+<button title="最大化或还原" data-action="toggle_maximize" aria-label="最大化或还原"><svg viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10"/></svg></button>
+<button title="关闭窗口" data-action="close" aria-label="关闭窗口"><svg viewBox="0 0 16 16"><path d="m3 3 10 10M13 3 3 13"/></svg></button>
 </div></header><div id="pending" hidden><span>待翻译</span><span id="preview"></span><button id="copy" data-action="copy_text">复制原文</button><button title="关闭原文提示" data-action="dismiss_text">×</button></div>
 <script>
 const send = (action, extra = {}) => window.ipc.postMessage(JSON.stringify({action,...extra}));
 document.querySelectorAll('[data-action]').forEach(button => button.onclick = () => send(button.dataset.action));
+document.getElementById('titlebar').addEventListener('mousedown', event => {
+ if(event.button !== 0 || event.target.closest('button,.tab')) return;
+ if(event.detail === 2) send('toggle_maximize');
+ else if(event.detail === 1) send('drag_window',{x:Math.round(event.clientX),y:Math.floor(event.clientY)});
+});
 window.render = state => {
+ document.documentElement.dataset.platform = state.platform;
  const tabs = document.getElementById('tabs'); tabs.replaceChildren();
- state.tabs.forEach(tab => { const b = document.createElement('button'); b.textContent = tab.name; b.className = tab.id === state.active ? 'active' : ''; b.onclick = () => send('select',{engine_id:tab.id}); tabs.append(b); });
+ state.tabs.forEach(tab => {
+  const group = document.createElement('div'); group.className = 'tab' + (tab.id === state.active ? ' active' : '');
+  const select = document.createElement('button'); select.className = 'tab-select'; select.textContent = tab.name; select.setAttribute('aria-pressed',String(tab.id === state.active)); select.onclick = () => send('select',{engine_id:tab.id});
+  const close = document.createElement('button'); close.className = 'tab-close'; close.disabled = state.tabs.length <= 1; close.title = close.disabled ? '至少保留一个标签' : '关闭 ' + tab.name; close.setAttribute('aria-label',close.title);
+  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg'); svg.setAttribute('viewBox','0 0 16 16'); const path = document.createElementNS(svg.namespaceURI,'path'); path.setAttribute('d','m4 4 8 8M12 4l-8 8'); svg.append(path); close.append(svg);
+  close.onclick = event => { event.stopPropagation(); if(!close.disabled)send('close_tab',{engine_id:tab.id}); };
+  group.onclick = event => {if(event.target === group)send('select',{engine_id:tab.id});};
+  group.append(select,close); tabs.append(group);
+ });
+ tabs.querySelector('.tab.active')?.scrollIntoView({block:'nearest',inline:'nearest'});
  document.getElementById('pending').hidden = state.text === null;
  document.getElementById('preview').textContent = state.text || '';
  document.getElementById('pin').className = state.pinned ? 'active' : '';
  document.getElementById('pin').setAttribute('aria-pressed',String(state.pinned));
  document.getElementById('notice').textContent = state.notice || '';
 };
-document.addEventListener('keydown', event => {if(event.key==='Escape')send('close')});
+document.addEventListener('keydown', event => {if(event.key==='Escape' && !event.isComposing)send('close')});
 send('ready');
 </script></html>

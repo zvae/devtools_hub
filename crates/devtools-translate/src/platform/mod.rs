@@ -1,6 +1,9 @@
 use crate::{HostServices, Request, TranslateSettings};
 use anyhow::Result;
 use std::{path::Path, sync::Arc};
+pub(super) type ResizeCallback = std::rc::Rc<dyn Fn([f64; 2])>;
+#[cfg(any(target_os = "macos", windows, test))]
+mod layout;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -12,10 +15,22 @@ mod windows;
 
 pub(crate) trait TranslateWindowHost {
     fn show_or_focus(&mut self);
+    fn is_focused(&self) -> bool;
     fn hide(&mut self);
+    fn start_drag(&mut self, grab: [f64; 2]) -> bool;
+    fn poll_drag(&mut self) -> bool;
+    fn toggle_maximize(&mut self);
+    #[cfg(windows)]
     fn minimize(&mut self);
     fn set_pinned(&mut self, pinned: bool);
-    fn ensure_tab(&mut self, engine: &str, url: &str, request: Request) -> Result<()>;
+    /// 仅在创建或导航时调用请求工厂，单纯切换显隐保留在途请求。
+    fn ensure_tab(
+        &mut self,
+        engine: &str,
+        url: &str,
+        text_revision: Option<u64>,
+        request: &mut dyn FnMut() -> Request,
+    ) -> Result<()>;
     fn navigate(&mut self, engine: &str, url: &str, request: Request) -> Result<()>;
     fn reload(&mut self, engine: &str) -> Result<()>;
     fn current_url(&self, engine: &str) -> Option<String>;
@@ -26,7 +41,6 @@ pub(crate) trait TranslateWindowHost {
         text: Option<&str>,
         notice: Option<&str>,
     ) -> Result<()>;
-    fn resize(&mut self) -> Result<()>;
     fn geometry(&self) -> Option<([f64; 2], [f64; 2])>;
     fn engine_menu(
         &mut self,
