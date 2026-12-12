@@ -104,7 +104,7 @@ impl HotkeyService {
                     shared.post(AppEvent::ShowSearch(SearchEntry::Hotkey))
                 }
                 Some(RegisteredAction::Host(HotkeyAction::Translate)) => {
-                    shared.post(AppEvent::ShowTranslate(None))
+                    shared.post(AppEvent::TranslateHotkey)
                 }
                 Some(RegisteredAction::Tool(id)) => {
                     shared.post(AppEvent::OpenTool(crate::tools::QuickAction::Tool(id)))

@@ -1372,3 +1372,95 @@ fn tray_tools_open_without_reusing_selection() {
     }
     assert_eq!(app.tools.instantiated(), 6);
 }
+
+#[test]
+#[ignore = "需要 GPU 离屏渲染，手动运行"]
+fn snapshot_translate_m2_custom_website_settings() {
+    use egui_kittest::kittest::Queryable as _;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = devtools_translate::TranslateSettings::default();
+    config
+        .save_website(None, "我的词典", "https://example.org/?text={text}")
+        .unwrap();
+    config.save(dir.path()).unwrap();
+    let settings = Settings {
+        translate_enabled: true,
+        ..Default::default()
+    };
+    let shared = Shared::new(&settings);
+    let app = HubApp::build(
+        egui::Context::default(),
+        shared,
+        Store::open(dir.path()).unwrap(),
+        dir.path().into(),
+        settings,
+    );
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(520.0, 1240.0))
+        .with_pixels_per_point(1.5)
+        .wgpu()
+        .build_ui_state(|ui, app: &mut HubApp| app.draw(ui), app);
+    let ctx = harness.ctx.clone();
+    style::install(&ctx);
+    ctx.set_theme(egui::Theme::Light);
+    let app = harness.state_mut();
+    app.ctx = ctx;
+    app.sync_translate_module();
+    app.page = Page::Settings;
+    app.settings_view.reveal_translate = true;
+    harness.run_steps(8);
+    harness.get_by_label("添加网站…").click();
+    harness.run_steps(8);
+    harness.get_by_label("保存网站");
+    harness.get_by_label("自动填入选中文字");
+    save(&mut harness, "translate-m2-custom-website-settings");
+}
+
+#[test]
+#[ignore = "需要 GPU 离屏渲染，手动运行"]
+fn snapshot_translate_empty_websites_still_allow_management() {
+    use egui_kittest::kittest::Queryable as _;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = devtools_translate::TranslateSettings::default();
+    config.websites.clear();
+    config.normalize();
+    config.save(dir.path()).unwrap();
+    let settings = Settings {
+        translate_enabled: true,
+        ..Default::default()
+    };
+    let shared = Shared::new(&settings);
+    let app = HubApp::build(
+        egui::Context::default(),
+        shared,
+        Store::open(dir.path()).unwrap(),
+        dir.path().into(),
+        settings,
+    );
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(520.0, 900.0))
+        .with_pixels_per_point(1.5)
+        .wgpu()
+        .build_ui_state(|ui, app: &mut HubApp| app.draw(ui), app);
+    let ctx = harness.ctx.clone();
+    style::install(&ctx);
+    ctx.set_theme(egui::Theme::Light);
+    let app = harness.state_mut();
+    app.ctx = ctx;
+    app.page = Page::Settings;
+    app.settings_view.reveal_translate = true;
+    harness.run_steps(8);
+    assert!(!harness.state().settings.translate_enabled);
+    assert!(harness.state().translate.is_none());
+    harness.get_by_label("暂无翻译网站，请先添加网站后再启用翻译");
+    harness.get_by_label("添加网站…").click();
+    harness.run_steps(8);
+    harness.get_by_label("保存网站").click();
+    harness.run_steps(4);
+    harness.get_by_label("名称请填写 1–40 个字符");
+    assert!(harness.state().translate.is_none());
+    assert!(!devtools_translate::TranslateSettings::load(dir.path())
+        .unwrap()
+        .can_enable());
+    save(&mut harness, "translate-empty-websites-settings");
+}

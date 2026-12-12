@@ -15,6 +15,7 @@ mod windows;
 
 pub(crate) trait TranslateWindowHost {
     fn show_or_focus(&mut self);
+    fn poll_show(&mut self) -> bool;
     fn is_focused(&self) -> bool;
     fn hide(&mut self);
     fn start_drag(&mut self, grab: [f64; 2]) -> bool;
@@ -26,14 +27,17 @@ pub(crate) trait TranslateWindowHost {
     /// 仅在创建或导航时调用请求工厂，单纯切换显隐保留在途请求。
     fn ensure_tab(
         &mut self,
-        engine: &str,
+        engine: crate::engines::Engine<'_>,
         url: &str,
         text_revision: Option<u64>,
         request: &mut dyn FnMut() -> Request,
     ) -> Result<()>;
     fn navigate(&mut self, engine: &str, url: &str, request: Request) -> Result<()>;
-    fn reload(&mut self, engine: &str) -> Result<()>;
+    fn reload(&mut self, engine: &str, request: Request) -> Result<()>;
     fn current_url(&self, engine: &str) -> Option<String>;
+    fn tab_ready(&self, engine: &str) -> bool;
+    fn eval_script(&mut self, engine: &str, script: &str, request: Request) -> Result<()>;
+    fn apply_style(&mut self, engine: crate::engines::Engine<'_>, enabled: bool) -> Result<()>;
     fn retain_tabs(&mut self, engines: &[String]);
     fn sync_toolbar(
         &mut self,

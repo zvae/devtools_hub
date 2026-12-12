@@ -37,6 +37,9 @@ pub struct SettingsView {
     /// 正在录制的全局快捷键（录制期间旧快捷键暂时注销）。
     recording_hotkey: Option<HotkeyAction>,
     translate_reset_confirm: bool,
+    translate_custom: translate::WebsiteDraft,
+    translate_config: Option<devtools_translate::TranslateSettings>,
+    pub reveal_translate: bool,
     /// 排除规则里手动输入的 Bundle ID / 程序名。
     manual_bundle_id: String,
     /// “列表”分组里输入的新列表名。
@@ -71,6 +74,7 @@ impl SettingsView {
         self.launch_at_login = login_item::is_enabled();
         self.confirm_clear = false;
         self.translate_reset_confirm = false;
+        self.translate_config = None;
         self.message = None;
     }
 }
@@ -119,9 +123,13 @@ impl HubApp {
                 section(ui, &palette, "文件搜索", |ui| {
                     self.search_section(ui, &palette, &mut settings)
                 });
-                section(ui, &palette, "翻译", |ui| {
+                let translate = section(ui, &palette, "翻译", |ui| {
                     self.translate_section(ui, &palette, &mut settings)
                 });
+                if std::mem::take(&mut self.settings_view.reveal_translate) {
+                    let rect = translate.rect.with_min_y(translate.rect.top() - top - 8.0);
+                    ui.scroll_to_rect(rect, Some(Align::Min));
+                }
                 let snip = section(ui, &palette, "截屏与贴图", |ui| {
                     self.snip_section(ui, &palette, &mut settings)
                 });

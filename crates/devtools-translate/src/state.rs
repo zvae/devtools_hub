@@ -20,6 +20,7 @@ pub(crate) struct TabNavigation {
     applied_text_revision: Option<u64>,
     issued: Request,
     loading: Option<Request>,
+    pub ready: bool,
 }
 impl TabNavigation {
     pub fn new(request: Request, accepts_text: bool) -> Self {
@@ -31,6 +32,7 @@ impl TabNavigation {
             },
             issued: request,
             loading: None,
+            ready: false,
         }
     }
     pub fn needs_text(&self, revision: Option<u64>, accepts_text: bool) -> bool {
@@ -42,10 +44,13 @@ impl TabNavigation {
     pub fn applied(&mut self, revision: Option<u64>) {
         self.applied_text_revision = revision;
     }
-    pub fn started(&mut self) {
+    pub fn started(&mut self) -> Request {
+        self.ready = false;
         self.loading = Some(self.issued);
+        self.issued
     }
     pub fn finished(&mut self) -> Option<Request> {
+        self.ready = true;
         self.loading.take()
     }
 }
@@ -54,11 +59,14 @@ impl TabNavigation {
 pub(crate) struct Session {
     pub generation: u64,
     pub pending: Option<PendingText>,
+    /// 成功填词后仍保留当前选区，切换引擎时继续带入；不落盘。
+    pub source: Option<PendingText>,
     pub visible: bool,
     hidden_since: Option<Instant>,
     next_text: u64,
     next_request: u64,
     requests: HashMap<String, Request>,
+    applied: HashMap<String, u64>,
 }
 
 impl Session {
@@ -69,13 +77,14 @@ impl Session {
                 revision: self.next_text,
                 text,
             });
+            self.source = self.pending.clone();
         }
     }
     pub fn request(&mut self, engine: &str) -> Request {
         self.next_request += 1;
         let request = Request {
             id: self.next_request,
-            text_revision: self.pending.as_ref().map(|text| text.revision),
+            text_revision: self.source.as_ref().map(|text| text.revision),
         };
         self.requests.insert(engine.into(), request);
         request
@@ -87,15 +96,32 @@ impl Session {
         if filled
             && self.accepts(generation, engine, request)
             && self
-                .pending
+                .source
                 .as_ref()
                 .is_some_and(|text| Some(text.revision) == request.text_revision)
         {
+            self.applied
+                .insert(engine.into(), request.text_revision.unwrap());
             self.pending = None;
         }
     }
+    pub fn sync_pending(&mut self, engine: &str) {
+        self.pending = self
+            .source
+            .as_ref()
+            .filter(|text| self.applied.get(engine) != Some(&text.revision))
+            .cloned();
+    }
+    pub fn dismiss_text(&mut self) {
+        self.pending = None;
+        self.source = None;
+    }
     pub fn forget_tab(&mut self, engine: &str) {
         self.requests.remove(engine);
+        self.reset_applied(engine);
+    }
+    pub fn reset_applied(&mut self, engine: &str) {
+        self.applied.remove(engine);
     }
     pub fn shown(&mut self) {
         self.visible = true;
@@ -112,7 +138,9 @@ impl Session {
     pub fn recycled(&mut self) {
         self.generation += 1;
         self.requests.clear();
+        self.applied.clear();
         self.pending = None;
+        self.source = None;
         self.hidden_since = None;
         self.visible = false;
     }

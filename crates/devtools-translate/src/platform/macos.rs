@@ -4,21 +4,39 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use objc2::{
-    define_class, msg_send, rc::Retained, runtime::ProtocolObject, DefinedClass, MainThreadMarker,
-    MainThreadOnly,
+    define_class, msg_send,
+    rc::{Retained, Weak},
+    runtime::ProtocolObject,
+    sel, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSEvent, NSScreen, NSWindow, NSWindowButton,
-    NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSApplication, NSApplicationDidBecomeActiveNotification, NSBackingStoreType, NSEvent, NSScreen,
+    NSWindow, NSWindowButton, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSWorkspace,
 };
 use objc2_foundation::{
-    NSDate, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSProcessInfo, NSRect, NSSet,
-    NSSize, NSString, NSUserDefaults, NSUUID,
+    NSDate, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint,
+    NSProcessInfo, NSRect, NSSet, NSSize, NSString, NSUserDefaults, NSUUID,
 };
 use raw_window_handle::{
     AppKitWindowHandle, HandleError, HasWindowHandle, RawWindowHandle, WindowHandle,
 };
-use std::{cell::Cell, path::Path, ptr::NonNull, sync::Arc};
+use std::{
+    cell::Cell,
+    path::Path,
+    ptr::NonNull,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy)]
+struct Presentation {
+    visible: bool,
+    deadline: Instant,
+    next: Instant,
+    attempts: u8,
+    source_pid: Option<i32>,
+}
 
 fn align_window_buttons(window: &NSWindow) {
     let center_y = window.frame().size.height - f64::from(crate::ipc::TITLEBAR_HEIGHT) / 2.0;
@@ -63,6 +81,9 @@ struct Callbacks {
     module_generation: u64,
     generation: u64,
     resize: super::ResizeCallback,
+    window: Weak<NSWindow>,
+    wants_visible: Cell<bool>,
+    presentation: Cell<Option<Presentation>>,
 }
 impl Callbacks {
     fn post(&self, event: WindowEvent) {
@@ -81,7 +102,27 @@ define_class!(
     #[name = "DevToolsTranslateWindowDelegate"]
     struct Delegate;
     unsafe impl NSObjectProtocol for Delegate {}
+    impl Delegate {
+        #[unsafe(method(applicationBecameActive:))]
+        fn application_became_active(&self, _notification: &NSNotification) {
+            let Some(window) = self.ivars().window.load() else { return; };
+            if !self.ivars().wants_visible.get() {
+                // AppKit 可能在激活完成时重新摆出之前的 key/main 窗口。
+                window.orderOut(None);
+            } else if self.ivars().presentation.get().is_some_and(|state| Instant::now() < state.deadline) && !window.isMiniaturized() {
+                window.makeKeyAndOrderFront(None);
+                window.orderFrontRegardless();
+                self.ivars().presentation.set(None);
+            }
+        }
+    }
     unsafe impl NSWindowDelegate for Delegate {
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn became_key(&self, _notification: &NSNotification) {
+            if !self.ivars().wants_visible.get() {
+                if let Some(window) = self.ivars().window.load() { window.orderOut(None); }
+            }
+        }
         #[unsafe(method(windowShouldClose:))]
         fn should_close(&self, _window: &NSWindow) -> bool {
             self.ivars().post(WindowEvent::Close);
@@ -146,6 +187,7 @@ impl NativeWindow {
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         window.setTitlebarAppearsTransparent(true);
         window.setMovableByWindowBackground(false);
+        window.setHidesOnDeactivate(false);
         window.setContentMinSize(NSSize::new(640.0, 460.0));
         let size = window.frame().size;
         let area = host.cursor_monitor();
@@ -174,9 +216,21 @@ impl NativeWindow {
             module_generation,
             generation,
             resize,
+            window: Weak::new(&window),
+            wants_visible: Cell::new(false),
+            presentation: Cell::new(None),
         });
         let delegate: Retained<Delegate> = unsafe { msg_send![super(delegate), init] };
         window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        // selector 由当前主线程类实现；析构时显式移除观察者。
+        unsafe {
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                &delegate,
+                sel!(applicationBecameActive:),
+                Some(NSApplicationDidBecomeActiveNotification),
+                Some(&NSApplication::sharedApplication(mtm)),
+            );
+        }
         let this = Self {
             window,
             _delegate: delegate,
@@ -186,10 +240,72 @@ impl NativeWindow {
         Ok(this)
     }
     pub fn show(&self) {
-        NSApplication::sharedApplication(MainThreadMarker::new().unwrap()).activate();
-        self.window.deminiaturize(None);
+        let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+        let now = Instant::now();
+        self._delegate.ivars().wants_visible.set(true);
+        self._delegate.ivars().presentation.set(Some(Presentation {
+            visible: true,
+            deadline: now + Duration::from_secs(1),
+            next: now + Duration::from_millis(50),
+            attempts: 0,
+            source_pid: NSWorkspace::sharedWorkspace()
+                .frontmostApplication()
+                .map(|app| app.processIdentifier()),
+        }));
+        if app.isHidden() {
+            app.unhideWithoutActivation();
+        }
+        if self.window.isMiniaturized() {
+            self.window.deminiaturize(None);
+        }
+        // 激活请求发出前先建立候选 key 窗口；后台首次切到 Regular 时也必须真实显示。
         self.window.makeKeyAndOrderFront(None);
+        self.window.orderFrontRegardless();
+        app.activate();
         align_window_buttons(&self.window);
+        self._delegate
+            .ivars()
+            .host
+            .request_repaint_after(Duration::from_millis(50));
+    }
+    pub fn poll_show(&self) -> bool {
+        let state = &self._delegate.ivars().presentation;
+        let Some(mut presentation) = state.get() else {
+            return false;
+        };
+        let now = Instant::now();
+        if !presentation.visible {
+            if self.window.isVisible() {
+                self.window.orderOut(None);
+            }
+        } else if self.is_focused() || self.window.isMiniaturized() {
+            state.set(None);
+            return false;
+        }
+        if now >= presentation.deadline {
+            state.set(None);
+            return false;
+        }
+        if presentation.visible && now >= presentation.next && presentation.attempts < 3 {
+            let foreground = NSWorkspace::sharedWorkspace().frontmostApplication();
+            if foreground.as_ref().is_some_and(|app| {
+                Some(app.processIdentifier()) != presentation.source_pid
+                    && app.processIdentifier() != std::process::id() as i32
+                    && app
+                        .bundleIdentifier()
+                        .is_none_or(|id| id.to_string() != "com.apple.dock")
+            }) {
+                state.set(None); // 用户已经切去另一个应用，不继续抢焦点。
+                return false;
+            }
+            self.window.makeKeyAndOrderFront(None);
+            self.window.orderFrontRegardless();
+            NSApplication::sharedApplication(MainThreadMarker::new().unwrap()).activate();
+            presentation.attempts += 1;
+            presentation.next = now + Duration::from_millis(100);
+            state.set(Some(presentation));
+        }
+        true
     }
     pub fn is_focused(&self) -> bool {
         !self.window.isMiniaturized()
@@ -198,7 +314,20 @@ impl NativeWindow {
     }
     pub fn hide(&self) {
         self.drag_grab.set(None);
+        self._delegate.ivars().wants_visible.set(false);
+        let now = Instant::now();
+        self._delegate.ivars().presentation.set(Some(Presentation {
+            visible: false,
+            deadline: now + Duration::from_millis(400),
+            next: now,
+            attempts: 0,
+            source_pid: None,
+        }));
         self.window.orderOut(None);
+        self._delegate
+            .ivars()
+            .host
+            .request_repaint_after(Duration::from_millis(50));
     }
     pub fn start_drag(&self, grab: [f64; 2]) -> bool {
         if NSEvent::pressedMouseButtons() & 1 == 0 || !self.window.isVisible() {
@@ -290,6 +419,11 @@ impl HasWindowHandle for NativeWindow {
 }
 impl Drop for NativeWindow {
     fn drop(&mut self) {
+        self._delegate.ivars().wants_visible.set(false);
+        self._delegate.ivars().presentation.set(None);
+        unsafe {
+            NSNotificationCenter::defaultCenter().removeObserver(&self._delegate);
+        }
         self.window.setDelegate(None);
         self.window.orderOut(None);
         self.window.close();

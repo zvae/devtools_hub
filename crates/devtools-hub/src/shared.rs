@@ -47,6 +47,7 @@ pub enum AppEvent {
     /// 需要在主线程显示/切换面板（回调不在主线程时的兜底）。
     TogglePanel,
     OpenSettings,
+    OpenTranslateSettings,
     /// 从托盘直接打开工具，不读取或复用中键面板上次的选中内容。
     OpenTool(crate::tools::QuickAction),
     PauseChanged,
@@ -75,6 +76,8 @@ pub enum AppEvent {
     /// 打开 / 切换到文件搜索页。
     ShowSearch(SearchEntry),
     ShowTranslate(Option<String>),
+    /// 翻译快捷键：保持原应用焦点，读取选区后再前置翻译窗。
+    TranslateHotkey,
     Translate(devtools_translate::TranslateEvent),
     /// 退出应用：托盘、更新重启和系统会话结束统一走清理流程。
     Quit,

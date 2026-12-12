@@ -41,6 +41,7 @@ struct Trace {
     tabs: std::collections::HashMap<String, state::TabNavigation>,
     requests: Vec<(String, Request)>,
     toolbar_syncs: usize,
+    scripts: Vec<(String, Request, String)>,
 }
 struct MockWindow(Arc<Mutex<Trace>>);
 impl TranslateWindowHost for MockWindow {
@@ -49,6 +50,9 @@ impl TranslateWindowHost for MockWindow {
     }
     fn is_focused(&self) -> bool {
         self.0.lock().unwrap().focused
+    }
+    fn poll_show(&mut self) -> bool {
+        false
     }
     fn hide(&mut self) {
         self.0.lock().unwrap().focused = false;
@@ -65,13 +69,14 @@ impl TranslateWindowHost for MockWindow {
     fn set_pinned(&mut self, _: bool) {}
     fn ensure_tab(
         &mut self,
-        engine: &str,
+        descriptor: engines::Engine<'_>,
         _: &str,
         revision: Option<u64>,
         request: &mut dyn FnMut() -> Request,
     ) -> Result<()> {
         let mut trace = self.0.lock().unwrap();
-        let accepts_text = engines::engine(engine).unwrap().accepts_text_url();
+        let engine = descriptor.id;
+        let accepts_text = descriptor.accepts_text_url();
         if trace
             .tabs
             .get(engine)
@@ -90,11 +95,36 @@ impl TranslateWindowHost for MockWindow {
     fn navigate(&mut self, _: &str, _: &str, _: Request) -> Result<()> {
         Ok(())
     }
-    fn reload(&mut self, _: &str) -> Result<()> {
+    fn reload(&mut self, engine: &str, request: Request) -> Result<()> {
+        let mut trace = self.0.lock().unwrap();
+        if let Some(tab) = trace.tabs.get_mut(engine) {
+            tab.issued(request);
+            tab.ready = false;
+        }
+        trace.requests.push((engine.into(), request));
         Ok(())
     }
     fn current_url(&self, _: &str) -> Option<String> {
         None
+    }
+    fn tab_ready(&self, engine: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .tabs
+            .get(engine)
+            .is_some_and(|tab| tab.ready)
+    }
+    fn eval_script(&mut self, engine: &str, script: &str, request: Request) -> Result<()> {
+        self.0
+            .lock()
+            .unwrap()
+            .scripts
+            .push((engine.into(), request, script.into()));
+        Ok(())
+    }
+    fn apply_style(&mut self, _: engines::Engine<'_>, _: bool) -> Result<()> {
+        Ok(())
     }
     fn retain_tabs(&mut self, engines: &[String]) {
         self.0
@@ -457,4 +487,230 @@ fn closing_background_tab_is_idempotent_and_last_tab_is_protected_in_backend() {
         TranslateSettings::load(dir.path()).unwrap().enabled_engines,
         ["tencent"]
     );
+}
+
+fn script_event(module: &mut TranslateModule, engine: &str, request: Request, filled: bool) {
+    module
+        .handle_event(TranslateEvent::Window {
+            module_generation: module.module_generation,
+            generation: module.session.generation,
+            event: WindowEvent::ScriptFinished {
+                engine_id: engine.into(),
+                request,
+                filled,
+            },
+        })
+        .unwrap();
+}
+fn ready_for_fill(
+    module: &mut TranslateModule,
+    trace: &Arc<Mutex<Trace>>,
+    engine: &str,
+) -> Request {
+    trace.lock().unwrap().tabs.get_mut(engine).unwrap().ready = true;
+    module.queue_fill(engine);
+    let request = module.fills[engine].request;
+    module.poll();
+    request
+}
+
+#[test]
+fn spa_fill_requires_confirmation_and_preserves_source_for_other_tabs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut module =
+        TranslateModule::new(dir.path(), Arc::new(Host::default()), Arc::default()).unwrap();
+    let trace = Arc::new(Mutex::new(Trace::default()));
+    module.window = Some(Box::new(MockWindow(trace.clone())));
+    module.show(Some("自动填入的原文".into())).unwrap();
+    assert!(module.fills.is_empty(), "加载完成之前不注入");
+    let request = ready_for_fill(&mut module, &trace, "youdao");
+    script_event(&mut module, "youdao", request, true);
+    assert!(
+        module.pending_text().is_some(),
+        "写入回调不能直接当成确认成功"
+    );
+    module.fills.get_mut("youdao").unwrap().next = Instant::now();
+    module.poll();
+    script_event(&mut module, "youdao", request, true);
+    assert!(module.pending_text().is_none());
+    assert_eq!(
+        module.session.source.as_ref().unwrap().text,
+        "自动填入的原文"
+    );
+    assert_eq!(trace.lock().unwrap().scripts.len(), 2);
+    module
+        .toolbar(ToolbarMessage::Select {
+            engine_id: "tencent".into(),
+        })
+        .unwrap();
+    assert!(
+        module.pending_text().is_some(),
+        "换到尚未填入的引擎继续提供原文"
+    );
+    module
+        .toolbar(ToolbarMessage::Select {
+            engine_id: "youdao".into(),
+        })
+        .unwrap();
+    assert!(module.pending_text().is_none());
+    assert!(
+        module.fills.is_empty(),
+        "同版本的已填标签不能重写用户后续编辑"
+    );
+}
+
+#[test]
+fn delayed_spa_callbacks_cannot_clear_new_text_and_timeout_retains_copy_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Arc::new(Host::default());
+    let mut module = TranslateModule::new(dir.path(), host.clone(), Arc::default()).unwrap();
+    let trace = Arc::new(Mutex::new(Trace::default()));
+    module.window = Some(Box::new(MockWindow(trace.clone())));
+    module.show(Some("old".into())).unwrap();
+    let old = ready_for_fill(&mut module, &trace, "youdao");
+    module.show(Some("new".into())).unwrap();
+    let current = module.fills["youdao"].request;
+    script_event(&mut module, "youdao", old, true);
+    assert_eq!(module.pending_text().unwrap().text, "new");
+    module.poll();
+    script_event(&mut module, "youdao", current, false);
+    module.fills.get_mut("youdao").unwrap().deadline = Instant::now();
+    module.poll();
+    assert!(module.fills.is_empty());
+    module.toolbar(ToolbarMessage::CopyText).unwrap();
+    assert_eq!(*host.copies.lock().unwrap(), ["new"]);
+    module.toolbar(ToolbarMessage::DismissText).unwrap();
+    script_event(&mut module, "youdao", current, true);
+    assert!(module.session.source.is_none());
+    assert!(module.pending_text().is_none());
+}
+
+#[test]
+fn background_fill_cannot_hide_active_tab_fallback_and_custom_url_edits_drop_stale_tabs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut module =
+        TranslateModule::new(dir.path(), Arc::new(Host::default()), Arc::default()).unwrap();
+    let trace = Arc::new(Mutex::new(Trace::default()));
+    module.window = Some(Box::new(MockWindow(trace.clone())));
+    module.show(Some("text".into())).unwrap();
+    let request = ready_for_fill(&mut module, &trace, "youdao");
+    script_event(&mut module, "youdao", request, true);
+    module.fills.get_mut("youdao").unwrap().next = Instant::now();
+    module.poll();
+    module
+        .toolbar(ToolbarMessage::Select {
+            engine_id: "tencent".into(),
+        })
+        .unwrap();
+    script_event(&mut module, "youdao", request, true);
+    assert!(module.pending_text().is_some());
+    let mut config = module.settings.clone();
+    let custom = config
+        .save_website(None, "test", "https://example.org/?q={text}")
+        .unwrap();
+    config.active_engine = custom.clone();
+    module.update_settings(config.clone()).unwrap();
+    assert!(trace.lock().unwrap().tabs.contains_key(&custom));
+    let old = trace.lock().unwrap().requests.last().unwrap().1;
+    config
+        .save_website(Some(&custom), "renamed", "https://example.net/?q={text}")
+        .unwrap();
+    module.update_settings(config).unwrap();
+    assert!(!module.session.accepts(0, &custom, old));
+    assert_eq!(trace.lock().unwrap().requests.last().unwrap().0, custom);
+    assert!(
+        module.fills.get(&custom).is_none(),
+        "自定义网站不会获得 DOM 脚本"
+    );
+}
+
+#[test]
+fn navigation_and_disabling_autofill_cancel_inflight_jobs_without_losing_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut module =
+        TranslateModule::new(dir.path(), Arc::new(Host::default()), Arc::default()).unwrap();
+    let trace = Arc::new(Mutex::new(Trace::default()));
+    module.window = Some(Box::new(MockWindow(trace.clone())));
+    module.show(Some("original".into())).unwrap();
+    let old = ready_for_fill(&mut module, &trace, "youdao");
+    trace.lock().unwrap().tabs.get_mut("youdao").unwrap().ready = false;
+    module
+        .handle_event(TranslateEvent::Window {
+            module_generation: module.module_generation,
+            generation: 0,
+            event: WindowEvent::NavigateStarted {
+                engine_id: "youdao".into(),
+                request: old,
+            },
+        })
+        .unwrap();
+    assert!(module.fills.is_empty());
+    script_event(&mut module, "youdao", old, true);
+    assert!(module.pending_text().is_some());
+    trace.lock().unwrap().tabs.get_mut("youdao").unwrap().ready = true;
+    module
+        .handle_event(TranslateEvent::Window {
+            module_generation: module.module_generation,
+            generation: 0,
+            event: WindowEvent::NavigateFinished {
+                engine_id: "youdao".into(),
+                request: old,
+            },
+        })
+        .unwrap();
+    let current = module.fills["youdao"].request;
+    assert_ne!(old, current);
+    let mut settings = module.settings.clone();
+    settings.auto_fill = false;
+    module.update_settings(settings).unwrap();
+    script_event(&mut module, "youdao", current, true);
+    assert!(module.fills.is_empty());
+    assert_eq!(module.pending_text().unwrap().text, "original");
+    let count = trace.lock().unwrap().scripts.len();
+    module.show(Some("new selection".into())).unwrap();
+    module.poll();
+    assert_eq!(trace.lock().unwrap().scripts.len(), count);
+}
+
+#[test]
+fn deleting_the_last_website_closes_window_and_prevents_reopening() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut module =
+        TranslateModule::new(dir.path(), Arc::new(Host::default()), Arc::default()).unwrap();
+    let trace = Arc::new(Mutex::new(Trace::default()));
+    module.window = Some(Box::new(MockWindow(trace.clone())));
+    module.show(Some("text".into())).unwrap();
+    let mut settings = module.settings.clone();
+    settings.websites.clear();
+    module.update_settings(settings).unwrap();
+    assert!(!module.is_visible());
+    assert!(trace.lock().unwrap().destroyed);
+    assert!(module.window.is_none());
+    assert!(!module.settings.can_enable());
+    assert!(module.show(Some("text".into())).is_err());
+    assert!(module.window.is_none(), "空目录不得创建原生窗口或 WebView");
+    assert!(!TranslateSettings::load(dir.path()).unwrap().can_enable());
+}
+
+#[test]
+fn editing_a_default_site_drops_its_old_view_and_disables_original_dom_adapter() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut module =
+        TranslateModule::new(dir.path(), Arc::new(Host::default()), Arc::default()).unwrap();
+    let trace = Arc::new(Mutex::new(Trace::default()));
+    module.window = Some(Box::new(MockWindow(trace.clone())));
+    module.show(Some("text".into())).unwrap();
+    let old = ready_for_fill(&mut module, &trace, "youdao");
+    let count = trace.lock().unwrap().scripts.len();
+    let mut settings = module.settings.clone();
+    settings
+        .save_website(Some("youdao"), "新网站", "https://example.org/?q={text}")
+        .unwrap();
+    module.update_settings(settings).unwrap();
+    trace.lock().unwrap().tabs.get_mut("youdao").unwrap().ready = true;
+    module.queue_fill("youdao");
+    assert!(module.fills.is_empty());
+    assert_eq!(trace.lock().unwrap().scripts.len(), count);
+    assert!(!module.session.accepts(0, "youdao", old));
+    assert_eq!(module.pending_text().unwrap().text, "text");
 }

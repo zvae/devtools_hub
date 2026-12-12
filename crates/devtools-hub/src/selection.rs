@@ -57,6 +57,18 @@ pub fn capture(
     selection
 }
 
+/// 仅带入本次捕获的非空文本；文件选区、复制失败和无选区都不使用旧剪贴板兜底。
+pub fn capture_text(
+    shared: &Shared,
+    pasteboard: &Pasteboard,
+    send_copy: impl FnOnce(),
+) -> Option<String> {
+    match capture(shared, pasteboard, send_copy) {
+        Some(Selection::Text(text)) => Some(text),
+        _ => None,
+    }
+}
+
 /// 等待剪贴板序号变化并稳定下来。
 fn wait_for_change(pasteboard: &Pasteboard, before: isize) -> bool {
     let deadline = Instant::now() + TIMEOUT;
@@ -129,5 +141,46 @@ mod tests {
             Selection::Files(vec!["/a".into(), "/b".into()]).label(),
             "选中的文件 2 个"
         );
+    }
+
+    #[test]
+    fn translation_hotkey_captures_only_fresh_text_and_restores_every_clipboard_format() {
+        let shared = Shared::new(&Settings::default());
+        let pasteboard = Pasteboard::unique();
+        let original = Snapshot {
+            items: vec![vec![
+                Representation::new(uti::PLAIN_TEXT, "旧剪贴板，不应误带入".as_bytes()),
+                Representation::new(uti::HTML, b"<b>old</b>"),
+            ]],
+        };
+        pasteboard.write(&original);
+        let text = capture_text(&shared, &pasteboard, || {
+            pasteboard.write(&Snapshot::from_text("新选中的文本 & 世界"));
+        });
+        assert_eq!(text.as_deref(), Some("新选中的文本 & 世界"));
+        assert_eq!(pasteboard.read(), original);
+        assert_eq!(capture_text(&shared, &pasteboard, || {}), None);
+        assert_eq!(pasteboard.read(), original);
+        let files = Snapshot {
+            items: vec![vec![Representation::new(
+                uti::FILE_URL,
+                b"file:///tmp/example.txt",
+            )]],
+        };
+        assert_eq!(
+            capture_text(&shared, &pasteboard, || {
+                pasteboard.write(&files);
+            }),
+            None
+        );
+        assert_eq!(pasteboard.read(), original);
+        assert_eq!(
+            capture_text(&shared, &pasteboard, || {
+                pasteboard.write(&Snapshot::from_text("  \n"));
+            }),
+            None
+        );
+        assert_eq!(pasteboard.read(), original);
+        pasteboard.release();
     }
 }

@@ -86,6 +86,9 @@ impl HostServices for TranslateHost {
             platform::panel::hide(false);
         }
     }
+    fn open_translate_settings(&self) {
+        self.shared.post(AppEvent::OpenTranslateSettings);
+    }
     fn ensure_edit_menu(&self) {
         #[cfg(target_os = "macos")]
         {

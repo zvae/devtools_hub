@@ -41,3 +41,4 @@ tempfile.workspace = true
 eframe.workspace = true
 egui.workspace = true
 wgpu.workspace = true
+winit.workspace = true

@@ -1,7 +1,14 @@
-use crate::engines::engine;
+use crate::engines::{self, Engine};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Website {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -13,6 +20,9 @@ pub struct TranslateSettings {
     pub window_position: Option<[f64; 2]>,
     pub pinned: bool,
     pub idle_seconds: u64,
+    pub websites: Vec<Website>,
+    pub auto_fill: bool,
+    pub compact_mode: bool,
 }
 
 impl Default for TranslateSettings {
@@ -24,20 +34,42 @@ impl Default for TranslateSettings {
             window_position: None,
             pinned: false,
             idle_seconds: 180,
+            websites: engines::ENGINES
+                .iter()
+                .map(|engine| Website {
+                    id: engine.id.into(),
+                    name: engine.name.into(),
+                    url: engine.home.into(),
+                })
+                .collect(),
+            auto_fill: true,
+            compact_mode: false,
         }
     }
 }
 
 impl TranslateSettings {
     pub fn normalize(&mut self) {
+        let mut ids = std::collections::HashSet::new();
+        self.websites.retain_mut(|website| {
+            website.name = website.name.trim().into();
+            website.url = website.url.trim().into();
+            engines::valid_engine_id(&website.id)
+                && engines::validate_custom(&website.name, &website.url).is_ok()
+                && ids.insert(website.id.clone())
+        });
+        self.websites.truncate(24);
         let mut seen = std::collections::HashSet::new();
-        self.enabled_engines
-            .retain(|id| engine(id).is_some() && seen.insert(id.clone()));
+        self.enabled_engines.retain(|id| {
+            self.websites.iter().any(|website| website.id == *id) && seen.insert(id.clone())
+        });
         if self.enabled_engines.is_empty() {
-            self.enabled_engines.push("youdao".into());
+            if let Some(website) = self.websites.first() {
+                self.enabled_engines.push(website.id.clone());
+            }
         }
         if !self.enabled_engines.contains(&self.active_engine) {
-            self.active_engine = self.enabled_engines[0].clone();
+            self.active_engine = self.enabled_engines.first().cloned().unwrap_or_default();
         }
         for (value, (min, max, fallback)) in self
             .window_size
@@ -61,7 +93,31 @@ impl TranslateSettings {
     pub fn load(dir: &Path) -> Result<Self> {
         let path = dir.join("translate.json");
         let mut settings: Self = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).context("翻译设置格式无效")?,
+            Ok(bytes) => {
+                let mut value: serde_json::Value =
+                    serde_json::from_slice(&bytes).context("翻译设置格式无效")?;
+                if let Some(object) = value.as_object_mut() {
+                    if !object.contains_key("websites") {
+                        // M1 / 早期 M2：只在旧格式中补默认网站；显式空列表绝不恢复。
+                        let mut websites = Self::default().websites;
+                        if let Some(custom) = object
+                            .remove("custom_engines")
+                            .and_then(|value| value.as_array().cloned())
+                        {
+                            websites.extend(
+                                custom
+                                    .into_iter()
+                                    .filter_map(|value| {
+                                        serde_json::from_value::<Website>(value).ok()
+                                    })
+                                    .filter(|website| engines::is_custom_id(&website.id)),
+                            );
+                        }
+                        object.insert("websites".into(), serde_json::to_value(websites)?);
+                    }
+                }
+                serde_json::from_value(value).context("翻译设置格式无效")?
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::default(),
             Err(error) => return Err(error).context("读取翻译设置失败"),
         };
@@ -76,13 +132,77 @@ impl TranslateSettings {
         std::fs::rename(temp, dir.join("translate.json")).context("保存翻译设置失败")
     }
     pub fn toggle_engine(&mut self, id: &str) -> bool {
-        if engine(id).is_none() {
+        if self.engine(id).is_none() {
             return false;
         }
         if self.enabled_engines.iter().any(|value| value == id) {
             return self.close_engine(id);
         }
         self.enabled_engines.push(id.into());
+        self.normalize();
+        true
+    }
+    pub fn engine(&self, id: &str) -> Option<Engine<'_>> {
+        self.engines().find(|engine| engine.id == id)
+    }
+    pub fn engines(&self) -> impl Iterator<Item = Engine<'_>> {
+        self.websites.iter().map(|website| Engine {
+            id: &website.id,
+            name: &website.name,
+            home: &website.url,
+        })
+    }
+    pub fn can_enable(&self) -> bool {
+        !self.websites.is_empty()
+    }
+    /// 默认网站与新增网站使用同一条编辑路径；编辑保留 ID，新建自动启用。
+    pub fn save_website(&mut self, id: Option<&str>, name: &str, template: &str) -> Result<String> {
+        let name = name.trim();
+        let template = template.trim();
+        engines::validate_custom(name, template)?;
+        if let Some(id) = id {
+            let website = self
+                .websites
+                .iter_mut()
+                .find(|website| website.id == id)
+                .context("网站已被删除")?;
+            website.name = name.into();
+            website.url = template.into();
+            return Ok(id.into());
+        }
+        anyhow::ensure!(self.websites.len() < 24, "最多添加 24 个翻译网站");
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let suffix = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let id = format!("custom-{now:x}{suffix:x}");
+        self.websites.push(Website {
+            id: id.clone(),
+            name: name.into(),
+            url: template.into(),
+        });
+        self.enabled_engines.push(id.clone());
+        self.normalize();
+        Ok(id)
+    }
+    /// 删除网站允许清空目录；关闭标签仍保护最后一个标签。
+    pub fn remove_website(&mut self, id: &str) -> bool {
+        if !self.websites.iter().any(|website| website.id == id) {
+            return false;
+        }
+        let position = self.enabled_engines.iter().position(|engine| engine == id);
+        self.websites.retain(|website| website.id != id);
+        self.enabled_engines.retain(|engine| engine != id);
+        if self.active_engine == id {
+            self.active_engine = position
+                .and_then(|index| {
+                    self.enabled_engines
+                        .get(index.min(self.enabled_engines.len().saturating_sub(1)))
+                })
+                .cloned()
+                .unwrap_or_default();
+        }
         self.normalize();
         true
     }
@@ -106,6 +226,45 @@ impl TranslateSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn custom_websites_round_trip_edit_without_reusing_ids_and_protect_the_last_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = TranslateSettings::default();
+        let id = settings
+            .save_website(None, "我的词典", "https://example.org/?text={text}")
+            .unwrap();
+        assert!(settings.enabled_engines.contains(&id));
+        settings
+            .save_website(
+                Some(&id),
+                "词典改名",
+                "https://example.net/translate#{text}",
+            )
+            .unwrap();
+        assert_eq!(settings.engine(&id).unwrap().name, "词典改名");
+        settings.enabled_engines = vec![id.clone()];
+        settings.active_engine = id.clone();
+        settings.normalize();
+        assert!(!settings.close_engine(&id));
+        settings.save(dir.path()).unwrap();
+        assert_eq!(TranslateSettings::load(dir.path()).unwrap(), settings);
+        assert!(settings.toggle_engine("youdao"));
+        assert!(settings.remove_website(&id));
+        let next = settings
+            .save_website(None, "另一词典", "https://example.org/")
+            .unwrap();
+        assert_ne!(id, next, "删掉再添加不能让旧标签的回调获得同一个 ID");
+    }
+    #[test]
+    fn malformed_custom_engines_are_dropped_and_m1_settings_get_m2_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("translate.json"), r#"{"enabled_engines":["custom-ab","youdao"],"custom_engines":[{"id":"custom-ab","name":"bad","url":"javascript:alert(1)"},{"id":"bing","name":"override","url":"https://evil.test"}]}"#).unwrap();
+        let settings = TranslateSettings::load(dir.path()).unwrap();
+        assert_eq!(settings.enabled_engines, ["youdao"]);
+        assert_eq!(settings.websites.len(), 8);
+        assert!(settings.auto_fill);
+        assert!(!settings.compact_mode);
+    }
     #[test]
     fn closing_tabs_chooses_neighbor_and_keeps_the_last_engine() {
         let mut settings = TranslateSettings::default();
@@ -136,5 +295,58 @@ mod tests {
         assert!(!settings.toggle_engine("javascript:alert(1)"));
         settings.save(dir.path()).unwrap();
         assert_eq!(TranslateSettings::load(dir.path()).unwrap(), settings);
+    }
+}
+
+#[cfg(test)]
+mod website_tests {
+    use super::*;
+    #[test]
+    fn defaults_are_editable_and_can_be_deleted_without_resurrection() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = TranslateSettings::default();
+        settings
+            .save_website(
+                Some("bing"),
+                "我的微软入口",
+                "https://example.org/?q={text}",
+            )
+            .unwrap();
+        assert_eq!(settings.engine("bing").unwrap().name, "我的微软入口");
+        assert!(!settings.engine("bing").unwrap().is_builtin());
+        for id in settings
+            .websites
+            .iter()
+            .map(|site| site.id.clone())
+            .collect::<Vec<_>>()
+        {
+            assert!(settings.remove_website(&id));
+        }
+        settings.normalize();
+        assert!(!settings.can_enable());
+        assert!(settings.enabled_engines.is_empty());
+        assert!(settings.active_engine.is_empty());
+        settings.save(dir.path()).unwrap();
+        let mut loaded = TranslateSettings::load(dir.path()).unwrap();
+        assert_eq!(loaded, settings, "重启不能把已删除的默认网站加回来");
+        let id = loaded
+            .save_website(None, "新网站", "https://example.net/?q={text}")
+            .unwrap();
+        assert!(loaded.can_enable());
+        assert_eq!(loaded.enabled_engines, [id.clone()]);
+        assert_eq!(loaded.active_engine, id);
+    }
+    #[test]
+    fn legacy_custom_sites_and_tab_choices_migrate_but_explicit_empty_catalog_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("translate.json"), r#"{"custom_engines":[{"id":"custom-ab","name":"原网站","url":"https://example.org/?q={text}"}],"enabled_engines":["custom-ab"],"active_engine":"custom-ab"}"#).unwrap();
+        let mut settings = TranslateSettings::load(dir.path()).unwrap();
+        assert_eq!(settings.websites.len(), 9);
+        assert_eq!(settings.active_engine, "custom-ab");
+        assert_eq!(settings.enabled_engines, ["custom-ab"]);
+        settings.websites.clear();
+        settings.normalize();
+        settings.save(dir.path()).unwrap();
+        assert!(!TranslateSettings::load(dir.path()).unwrap().can_enable());
     }
 }

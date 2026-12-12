@@ -263,6 +263,7 @@ fn main() -> Result<(), eframe::Error> {
                 enabled_engines: vec!["bing".into(), "youdao".into()],
                 active_engine: "bing".into(),
                 idle_seconds: 0,
+                auto_fill: false, // 布局和清理验证不依赖外站填词完成的时序。
                 ..Default::default()
             };
             settings.save(dir.path())?;

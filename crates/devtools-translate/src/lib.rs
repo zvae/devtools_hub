@@ -1,4 +1,5 @@
 //! 独立窗口的网页聚合翻译。所有窗口和 WebView 只在宿主主线程访问。
+mod adapters;
 pub mod engines;
 pub mod ipc;
 mod platform;
@@ -8,7 +9,7 @@ mod storage;
 #[cfg(test)]
 mod tests;
 
-pub use settings::TranslateSettings;
+pub use settings::{TranslateSettings, Website};
 pub use state::{data_store_identifier, PendingText, Request};
 pub use storage::{StorageClearKind, StorageCoordinator};
 
@@ -17,6 +18,7 @@ use ipc::ToolbarMessage;
 use platform::TranslateWindowHost;
 use state::Session;
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -34,6 +36,7 @@ pub trait HostServices: Send + Sync {
     fn ensure_edit_menu(&self);
     /// 在翻译页抢焦点之前收起宿主的共享浮层。
     fn hide_shared_panel(&self) {}
+    fn open_translate_settings(&self) {}
     /// 平台桌面坐标中的鼠标所在显示器工作区。
     fn cursor_monitor(&self) -> Option<[f64; 4]>;
 }
@@ -43,6 +46,10 @@ pub enum WindowEvent {
     Toolbar(ToolbarMessage),
     Close,
     GeometryChanged,
+    NavigateStarted {
+        engine_id: String,
+        request: Request,
+    },
     NavigateFinished {
         engine_id: String,
         request: Request,
@@ -88,6 +95,16 @@ pub struct TranslateModule {
     notice: Option<String>,
     clearing: Option<u64>,
     geometry_save_due: Option<Instant>,
+    fills: HashMap<String, FillTask>,
+    fill_done: HashMap<String, u64>,
+}
+
+struct FillTask {
+    request: Request,
+    deadline: Instant,
+    next: Instant,
+    verify: bool,
+    awaiting: bool,
 }
 
 impl TranslateModule {
@@ -109,6 +126,8 @@ impl TranslateModule {
             notice: None,
             clearing: None,
             geometry_save_due: None,
+            fills: HashMap::new(),
+            fill_done: HashMap::new(),
         })
     }
     pub fn settings(&self) -> &TranslateSettings {
@@ -138,10 +157,39 @@ impl TranslateModule {
     pub fn update_settings(&mut self, mut settings: TranslateSettings) -> Result<()> {
         settings.normalize();
         settings.save(&self.dir)?;
+        let retained: Vec<_> = self
+            .settings
+            .enabled_engines
+            .iter()
+            .filter(|id| {
+                settings.enabled_engines.contains(id)
+                    && self.settings.engine(id).map(|e| e.home)
+                        == settings.engine(id).map(|e| e.home)
+            })
+            .cloned()
+            .collect();
+        for id in self.settings.enabled_engines.clone() {
+            if !retained.contains(&id) {
+                self.forget_tab(&id);
+            }
+        }
+        if self.settings.auto_fill != settings.auto_fill {
+            self.fills.clear();
+            self.fill_done.clear();
+        }
         self.settings = settings;
+        if !self.settings.can_enable() {
+            self.recycle();
+            return Ok(());
+        }
         if let Some(window) = &mut self.window {
-            window.retain_tabs(&self.settings.enabled_engines);
+            window.retain_tabs(&retained);
             window.set_pinned(self.settings.pinned);
+            for engine in self.settings.engines() {
+                if window.tab_ready(engine.id) {
+                    window.apply_style(engine, self.settings.compact_mode)?;
+                }
+            }
         }
         if self.session.visible {
             self.show_active()?;
@@ -151,6 +199,7 @@ impl TranslateModule {
         Ok(())
     }
     fn ensure_window(&mut self) -> Result<()> {
+        anyhow::ensure!(self.settings.can_enable(), "请先添加翻译网站后再启用翻译");
         anyhow::ensure!(
             !self.storage.is_busy(),
             "网页数据正在清理，完成后才能打开翻译"
@@ -209,16 +258,125 @@ impl TranslateModule {
         self.settings.save(&self.dir)
     }
     fn show_active(&mut self) -> Result<()> {
-        let engine = engines::engine(&self.settings.active_engine).unwrap();
-        let url = engine.url(self.session.pending.as_ref().map(|text| text.text.as_str()));
-        let text_revision = self.session.pending.as_ref().map(|text| text.revision);
+        let engine = self
+            .settings
+            .engine(&self.settings.active_engine)
+            .ok_or_else(|| anyhow::anyhow!("请先添加翻译网站后再启用翻译"))?;
+        self.session.sync_pending(engine.id);
+        let url = engine.url(self.session.source.as_ref().map(|text| text.text.as_str()));
+        let text_revision = self.session.source.as_ref().map(|text| text.revision);
         if let Some(window) = &mut self.window {
             let session = &mut self.session;
-            window.ensure_tab(engine.id, &url, text_revision, &mut || {
+            window.ensure_tab(engine, &url, text_revision, &mut || {
                 session.request(engine.id)
             })?;
         }
+        self.queue_fill(&self.settings.active_engine.clone());
         Ok(())
+    }
+    fn forget_tab(&mut self, id: &str) {
+        self.session.forget_tab(id);
+        self.fills.remove(id);
+        self.fill_done.remove(id);
+    }
+    fn queue_fill(&mut self, id: &str) {
+        let Some(text) = &self.session.source else {
+            return;
+        };
+        let revision = text.revision;
+        if !self.settings.auto_fill
+            || !self
+                .settings
+                .engine(id)
+                .is_some_and(|engine| engine.is_builtin() && adapters::selectors(id).is_some())
+            || self.fill_done.get(id) == Some(&revision)
+            || self
+                .fills
+                .get(id)
+                .is_some_and(|task| task.request.text_revision == Some(revision))
+            || !self
+                .window
+                .as_ref()
+                .is_some_and(|window| window.tab_ready(id))
+        {
+            return;
+        }
+        let now = Instant::now();
+        self.fills.insert(
+            id.into(),
+            FillTask {
+                request: self.session.request(id),
+                deadline: now + Duration::from_secs(6),
+                next: now,
+                verify: false,
+                awaiting: false,
+            },
+        );
+        self.host.request_repaint_after(Duration::ZERO);
+        self.poll_fills();
+    }
+    fn finish_fill(&mut self, id: &str, request: Request, filled: bool) {
+        self.fills.remove(id);
+        if let Some(revision) = request.text_revision {
+            self.fill_done.insert(id.into(), revision);
+        }
+        self.session
+            .filled(self.session.generation, id, request, filled);
+        self.session.sync_pending(&self.settings.active_engine);
+        if id == self.settings.active_engine {
+            self.notice = if filled {
+                None
+            } else {
+                Some("自动填入未完成，请点击「复制原文」后粘贴".into())
+            };
+        }
+        self.sync_toolbar();
+    }
+    fn poll_fills(&mut self) {
+        let now = Instant::now();
+        for id in self.fills.keys().cloned().collect::<Vec<_>>() {
+            let task = &self.fills[&id];
+            let request = task.request;
+            if !self.settings.auto_fill
+                || !self.settings.enabled_engines.contains(&id)
+                || self.session.source.as_ref().map(|text| text.revision) != request.text_revision
+            {
+                self.fills.remove(&id);
+                continue;
+            }
+            if now >= task.deadline {
+                self.finish_fill(&id, request, false);
+                continue;
+            }
+            if !task.awaiting
+                && now >= task.next
+                && self
+                    .window
+                    .as_ref()
+                    .is_some_and(|window| window.tab_ready(&id))
+            {
+                let engine = self.settings.engine(&id).unwrap();
+                let script = adapters::fill_script(
+                    engine,
+                    &self.session.source.as_ref().unwrap().text,
+                    task.verify,
+                )
+                .unwrap();
+                self.fills.get_mut(&id).unwrap().awaiting = true;
+                if let Err(error) = self
+                    .window
+                    .as_mut()
+                    .unwrap()
+                    .eval_script(&id, &script, request)
+                {
+                    tracing::warn!("自动填词失败：{error:#}");
+                    self.finish_fill(&id, request, false);
+                }
+            }
+        }
+        if !self.fills.is_empty() {
+            self.host.request_repaint_after(Duration::from_millis(100));
+        }
     }
     fn sync_toolbar(&mut self) {
         if let Some(window) = &mut self.window {
@@ -249,9 +407,24 @@ impl TranslateModule {
                         self.geometry_save_due = Some(Instant::now() + Duration::from_millis(200));
                         self.host.request_repaint_after(Duration::from_millis(200));
                     }
-                    WindowEvent::NavigateFinished { engine_id, request } => {
-                        // 页面加载完成不能证明 URL 参数已经成功填入，始终保留复制兜底。
+                    WindowEvent::NavigateStarted { engine_id, request } => {
                         if self.session.accepts(generation, &engine_id, request) {
+                            self.fills.remove(&engine_id);
+                            self.fill_done.remove(&engine_id);
+                            self.session.reset_applied(&engine_id);
+                            self.session.sync_pending(&self.settings.active_engine);
+                            self.sync_toolbar();
+                        }
+                    }
+                    WindowEvent::NavigateFinished { engine_id, request } => {
+                        if self.session.accepts(generation, &engine_id, request) {
+                            if let Some(engine) = self.settings.engine(&engine_id) {
+                                self.window
+                                    .as_mut()
+                                    .unwrap()
+                                    .apply_style(engine, self.settings.compact_mode)?;
+                            }
+                            self.queue_fill(&engine_id);
                             self.sync_toolbar();
                         }
                     }
@@ -260,15 +433,39 @@ impl TranslateModule {
                         request,
                         filled,
                     } => {
-                        self.session.filled(generation, &engine_id, request, filled);
-                        self.sync_toolbar();
+                        if self.session.accepts(generation, &engine_id, request)
+                            && self.session.source.as_ref().map(|text| text.revision)
+                                == request.text_revision
+                        {
+                            if let Some(task) = self
+                                .fills
+                                .get_mut(&engine_id)
+                                .filter(|task| task.request == request && task.awaiting)
+                            {
+                                if task.verify {
+                                    // 写入后只验证一次，页面拒绝或用户改写时不反复覆盖输入。
+                                    self.finish_fill(&engine_id, request, filled);
+                                } else {
+                                    task.awaiting = false;
+                                    task.verify = filled;
+                                    task.next = Instant::now()
+                                        + Duration::from_millis(if filled { 100 } else { 200 });
+                                    self.host.request_repaint_after(Duration::from_millis(100));
+                                }
+                            }
+                        }
                     }
                     WindowEvent::OpenLink { engine_id, url } => {
                         if self.settings.enabled_engines.contains(&engine_id)
                             && engines::is_web_url(&url)
                         {
                             // OAuth 在原标签内继续；其他新窗口交给默认浏览器。
-                            if platform::is_login_url(&url, &engine_id) {
+                            if self
+                                .settings
+                                .engine(&engine_id)
+                                .is_some_and(|engine| engine.is_builtin())
+                                && platform::is_login_url(&url, &engine_id)
+                            {
                                 let request = self.session.request(&engine_id);
                                 self.window
                                     .as_mut()
@@ -319,7 +516,7 @@ impl TranslateModule {
                     settings.save(&self.dir)?;
                     let closed_active = self.settings.active_engine == engine_id;
                     self.settings = settings;
-                    self.session.forget_tab(&engine_id);
+                    self.forget_tab(&engine_id);
                     if let Some(window) = &mut self.window {
                         window.retain_tabs(&self.settings.enabled_engines);
                     }
@@ -330,21 +527,25 @@ impl TranslateModule {
                     self.sync_toolbar();
                 }
             }
-            ToolbarMessage::Refresh => self
-                .window
-                .as_mut()
-                .unwrap()
-                .reload(&self.settings.active_engine)?,
+            ToolbarMessage::Refresh => {
+                let id = self.settings.active_engine.clone();
+                self.forget_tab(&id);
+                self.session.sync_pending(&id);
+                let request = self.session.request(&id);
+                self.window.as_mut().unwrap().reload(&id, request)?;
+                self.notice = None;
+                self.sync_toolbar();
+            }
             ToolbarMessage::OpenBrowser => {
                 let url = self
                     .window
                     .as_ref()
                     .and_then(|window| window.current_url(&self.settings.active_engine))
                     .unwrap_or_else(|| {
-                        engines::engine(&self.settings.active_engine)
+                        self.settings
+                            .engine(&self.settings.active_engine)
                             .unwrap()
-                            .home
-                            .into()
+                            .url(None)
                     });
                 if engines::is_web_url(&url) {
                     self.host.open_external_url(&url)?;
@@ -393,7 +594,8 @@ impl TranslateModule {
                 }
             }
             ToolbarMessage::DismissText => {
-                self.session.pending = None;
+                self.session.dismiss_text();
+                self.fills.clear();
                 self.notice = None;
                 self.sync_toolbar();
             }
@@ -401,6 +603,15 @@ impl TranslateModule {
         Ok(())
     }
     pub fn menu_command(&mut self, id: &str) -> Result<bool> {
+        if id
+            == format!(
+                "translate-settings:{}:{}",
+                self.module_generation, self.session.generation
+            )
+        {
+            self.host.open_translate_settings();
+            return Ok(true);
+        }
         let prefix = format!(
             "translate-engine:{}:{}:",
             self.module_generation, self.session.generation
@@ -414,7 +625,7 @@ impl TranslateModule {
                 window.retain_tabs(&self.settings.enabled_engines);
             }
             if !self.settings.enabled_engines.iter().any(|id| id == engine) {
-                self.session.forget_tab(engine);
+                self.forget_tab(engine);
             }
             self.show_active()?;
             self.sync_toolbar();
@@ -430,6 +641,14 @@ impl TranslateModule {
         }
     }
     pub fn poll(&mut self) {
+        if self
+            .window
+            .as_mut()
+            .is_some_and(|window| window.poll_show())
+        {
+            self.host.request_repaint_after(Duration::from_millis(50));
+        }
+        self.poll_fills();
         if self
             .window
             .as_mut()
@@ -468,6 +687,8 @@ impl TranslateModule {
         self.remember_geometry();
         // 字段析构顺序保证 WebView -> WebContext -> 原生窗口。
         self.window.take();
+        self.fills.clear();
+        self.fill_done.clear();
         self.session.recycled();
         self.host.on_window_visibility_changed(false);
     }

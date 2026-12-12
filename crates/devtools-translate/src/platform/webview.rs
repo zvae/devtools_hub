@@ -9,7 +9,16 @@ use super::{
 use crate::state::TabNavigation;
 use crate::{engines, ipc, HostServices, Request, TranslateEvent, TranslateSettings, WindowEvent};
 use anyhow::{Context, Result};
-use std::{cell::RefCell, collections::HashMap, path::Path, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::Path,
+    rc::Rc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+};
 use wry::{
     dpi::{LogicalPosition, LogicalSize},
     NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder,
@@ -18,6 +27,7 @@ use wry::{
 struct Tab {
     webview: Rc<WebView>,
     navigation: Rc<RefCell<TabNavigation>>,
+    document: Arc<AtomicU64>,
 }
 
 pub(super) struct Window {
@@ -116,17 +126,24 @@ impl Window {
     fn content_bounds(&self) -> Rect {
         webview_bounds(self.layout.content_bounds(self.native.client_size()))
     }
-    fn build_tab(&mut self, engine: &str, url: &str, request: Request) -> Result<Tab> {
+    fn build_tab(
+        &mut self,
+        engine: engines::Engine<'_>,
+        url: &str,
+        request: Request,
+    ) -> Result<Tab> {
         let module_generation = self.module_generation;
         let generation = self.generation;
         let link_host = self.host.clone();
         let load_host = self.host.clone();
-        let engine_id = engine.to_string();
-        let load_engine = engine.to_string();
+        let engine_id = engine.id.to_string();
+        let load_engine = engine.id.to_string();
         let navigation = Rc::new(RefCell::new(TabNavigation::new(
             request,
-            engines::engine(engine).unwrap().accepts_text_url(),
+            engine.accepts_text_url(),
         )));
+        let document = Arc::new(AtomicU64::new(0));
+        let load_document = document.clone();
         let callback_navigation = navigation.clone();
         let content_bounds = self.content_bounds();
         // 远程网页绝不注册 IPC handler 或宿主命令初始化脚本。
@@ -139,19 +156,28 @@ impl Window {
                     let mut navigation = callback_navigation.borrow_mut();
                     match event {
                         wry::PageLoadEvent::Started => {
-                            navigation.started();
-                            None
+                            load_document.fetch_add(1, Ordering::Relaxed);
+                            Some((true, navigation.started()))
                         }
-                        wry::PageLoadEvent::Finished => navigation.finished(),
+                        wry::PageLoadEvent::Finished => {
+                            navigation.finished().map(|request| (false, request))
+                        }
                     }
                 };
-                if let Some(request) = request {
+                if let Some((started, request)) = request {
                     load_host.post_event(TranslateEvent::Window {
                         module_generation,
                         generation,
-                        event: WindowEvent::NavigateFinished {
-                            engine_id: load_engine.clone(),
-                            request,
+                        event: if started {
+                            WindowEvent::NavigateStarted {
+                                engine_id: load_engine.clone(),
+                                request,
+                            }
+                        } else {
+                            WindowEvent::NavigateFinished {
+                                engine_id: load_engine.clone(),
+                                request,
+                            }
                         },
                     });
                 }
@@ -181,6 +207,7 @@ impl Window {
         Ok(Tab {
             webview,
             navigation,
+            document,
         })
     }
 }
@@ -196,6 +223,12 @@ impl TranslateWindowHost for Window {
     }
     fn is_focused(&self) -> bool {
         self.native.is_focused()
+    }
+    fn poll_show(&mut self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.native.poll_show();
+        #[cfg(windows)]
+        return false;
     }
     fn hide(&mut self) {
         self.native.hide();
@@ -218,46 +251,89 @@ impl TranslateWindowHost for Window {
     }
     fn ensure_tab(
         &mut self,
-        engine: &str,
+        engine: engines::Engine<'_>,
         url: &str,
         text_revision: Option<u64>,
         request: &mut dyn FnMut() -> Request,
     ) -> Result<()> {
-        if !self.tabs.contains_key(engine) {
+        let id = engine.id;
+        if !self.tabs.contains_key(id) {
             let tab = self.build_tab(engine, url, request())?;
-            self.tabs.insert(engine.into(), tab);
-        } else if self.tabs[engine].navigation.borrow().needs_text(
-            text_revision,
-            engines::engine(engine).unwrap().accepts_text_url(),
-        ) {
-            self.navigate(engine, url, request())?;
-            self.tabs[engine]
-                .navigation
-                .borrow_mut()
-                .applied(text_revision);
+            self.tabs.insert(id.into(), tab);
+        } else if self.tabs[id]
+            .navigation
+            .borrow()
+            .needs_text(text_revision, engine.accepts_text_url())
+        {
+            self.navigate(id, url, request())?;
+            self.tabs[id].navigation.borrow_mut().applied(text_revision);
         }
-        for (id, tab) in &self.tabs {
-            tab.webview.set_visible(id == engine)?;
+        for (tab_id, tab) in &self.tabs {
+            tab.webview.set_visible(tab_id == id)?;
         }
-        self.active_engine = Some(engine.into());
-        self.tabs[engine].webview.focus()?;
+        self.active_engine = Some(id.into());
+        self.tabs[id].webview.focus()?;
         Ok(())
     }
     fn navigate(&mut self, engine: &str, url: &str, request: Request) -> Result<()> {
         if let Some(tab) = self.tabs.get_mut(engine) {
             tab.navigation.borrow_mut().issued(request);
+            tab.navigation.borrow_mut().ready = false;
+            tab.document.fetch_add(1, Ordering::Relaxed);
             tab.webview.load_url(url)?;
         }
         Ok(())
     }
-    fn reload(&mut self, engine: &str) -> Result<()> {
+    fn reload(&mut self, engine: &str, request: Request) -> Result<()> {
         if let Some(tab) = self.tabs.get(engine) {
+            tab.navigation.borrow_mut().issued(request);
+            tab.navigation.borrow_mut().ready = false;
+            tab.document.fetch_add(1, Ordering::Relaxed);
             tab.webview.reload()?;
         }
         Ok(())
     }
     fn current_url(&self, engine: &str) -> Option<String> {
         self.tabs.get(engine).and_then(|tab| tab.webview.url().ok())
+    }
+    fn tab_ready(&self, engine: &str) -> bool {
+        self.tabs
+            .get(engine)
+            .is_some_and(|tab| tab.navigation.borrow().ready)
+    }
+    fn eval_script(&mut self, engine: &str, script: &str, request: Request) -> Result<()> {
+        let tab = self.tabs.get(engine).context("翻译标签已关闭")?;
+        tab.navigation.borrow_mut().issued(request);
+        let document = tab.document.clone();
+        let expected = document.load(Ordering::Relaxed);
+        let host = self.host.clone();
+        let engine_id = engine.to_string();
+        let module_generation = self.module_generation;
+        let generation = self.generation;
+        tab.webview
+            .evaluate_script_with_callback(script, move |result| {
+                let filled = document.load(Ordering::Relaxed) == expected
+                    && serde_json::from_str::<bool>(&result).unwrap_or(false);
+                host.post_event(TranslateEvent::Window {
+                    module_generation,
+                    generation,
+                    event: WindowEvent::ScriptFinished {
+                        engine_id: engine_id.clone(),
+                        request,
+                        filled,
+                    },
+                });
+            })?;
+        Ok(())
+    }
+    fn apply_style(&mut self, engine: engines::Engine<'_>, enabled: bool) -> Result<()> {
+        if let (Some(tab), Some(script)) = (
+            self.tabs.get(engine.id),
+            crate::adapters::style_script(engine, enabled),
+        ) {
+            tab.webview.evaluate_script(&script)?;
+        }
+        Ok(())
     }
     fn retain_tabs(&mut self, engines: &[String]) {
         self.tabs.retain(|id, tab| {
@@ -283,7 +359,7 @@ impl TranslateWindowHost for Window {
         let tabs: Vec<_> = settings
             .enabled_engines
             .iter()
-            .filter_map(|id| engines::engine(id))
+            .filter_map(|id| settings.engine(id))
             .map(|engine| serde_json::json!({"id":engine.id,"name":engine.name}))
             .collect();
         let state = serde_json::json!({"platform":if cfg!(target_os = "macos") { "macos" } else { "windows" },"tabs":tabs,"active":settings.active_engine,"pinned":settings.pinned,"text":text.map(|text| text.chars().take(160).collect::<String>()),"notice":notice});
@@ -302,7 +378,7 @@ impl TranslateWindowHost for Window {
     ) -> Result<()> {
         use tray_icon::menu::{CheckMenuItem, Menu};
         let menu = Menu::new();
-        for engine in &engines::ENGINES {
+        for engine in settings.engines() {
             let checked = settings.enabled_engines.iter().any(|id| id == engine.id);
             menu.append(&CheckMenuItem::with_id(
                 format!(
@@ -315,6 +391,13 @@ impl TranslateWindowHost for Window {
                 None,
             ))?;
         }
+        menu.append(&tray_icon::menu::PredefinedMenuItem::separator())?;
+        menu.append(&tray_icon::menu::MenuItem::with_id(
+            format!("translate-settings:{module_generation}:{generation}"),
+            "更多设置…",
+            true,
+            None,
+        ))?;
         self.native.menu(&menu);
         Ok(())
     }

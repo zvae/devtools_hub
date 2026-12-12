@@ -92,7 +92,7 @@ DevTools Hub 用 Rust + egui 编写，支持 macOS 和 Windows，提供剪贴板
 - **Base64 / URL / UTF-8 编解码**：三个工具共用同一套双向界面，输入后自动转换，结果可复制或「作为输入」反向校验。Base64 支持标准与 URL 安全字母表；URL 编码规则与 encodeURIComponent、encodeURI 和表单提交一致；UTF-8 可在 `\xHH`、十六进制和十进制三种字节写法间切换。选中已编码的文本按中键时直接进入解码方向
 - **文件搜索**：在独立窗口中搜索已索引的文件名和路径片段，支持目录范围、类型筛选、排序、历史与保存搜索。结果可切换详情和图标视图，图标视图按需显示系统内容缩略图。已有索引快照会先用于查询，后台校验后默认自动更新结果
 
-- **网页聚合翻译**：在设置的「翻译」分区开启后，通过托盘、可录制的全局快捷键或中键面板的非空文本选区唤起独立窗口。内置有道、腾讯、搜狗、DeepL、微软、彩云、CNKI、Google 八家引擎，默认启用前三家；标签按点击加载，支持刷新、浏览器打开、置顶、最小化、引擎勾选菜单。微软、DeepL、Google 尝试通过 URL 带入选区，其余站点可点击「复制原文」再粘贴。关闭后默认 180 秒释放 WebView，登录数据保留；配置独立保存到 `translate.json`。清除缓存保留登录态，重置全部网页数据需要确认。
+- **网页聚合翻译**：在设置的「翻译」分区开启后，通过托盘、可录制的全局快捷键或中键面板的非空文本选区唤起独立窗口。内置有道、腾讯、搜狗、DeepL、微软、彩云、CNKI、Google 八家引擎，默认启用前三家；标签按点击加载，支持刷新、浏览器打开、置顶、最小化、引擎勾选菜单。有道、腾讯、搜狗支持轻量脚本自动填词；微软、DeepL、Google 通过 URL 带入选区。翻译快捷键也会读取其他应用中的选中文字并恢复原剪贴板，无选区时照常打开；翻译窗口聚焦时再次按下会收起。可在设置中添加网站或编辑、删除默认网站（支持 `{text}` 网址模板），可选开启网页精简；填词失败保留「复制原文」兜底。关闭后默认 180 秒释放 WebView，登录数据保留；配置独立保存到 `translate.json`。网站列表可清空，空列表会关闭翻译且禁止启用；关闭翻译后仍可管理网站。清除缓存保留登录态，重置全部网页数据需要确认。
 
 ### 两个平台的差异
 
@@ -487,7 +487,7 @@ codesign --display --requirements - "/Applications/DevTools Hub.app"
 cargo test --workspace
 ```
 
-翻译模块可独立运行 `cargo test -p devtools-translate`。在桌面会话中运行 `cargo run -p devtools-translate --example native_smoke`，可用临时目录和内存剪贴板检查真实 WebView 的 IPC、双引擎、隐藏回收与异步清理；不使用已有网页账号。
+翻译模块可独立运行 `cargo test -p devtools-translate`。在桌面会话中运行 `cargo run -p devtools-translate --example native_smoke`，可用临时目录和内存剪贴板检查真实 WebView 的 IPC、双引擎、隐藏回收与异步清理；不使用已有网页账号。`adapter_smoke` 示例通过本地 HTTP 页面验证真实 DOM 的填词、受控输入框、延迟挂载、来源校验和样式恢复；`live_fill_smoke` 使用固定测试句及临时存储验证有道、腾讯、搜狗的线上填词，不作为离线 CI 检查。
 
 - `devtools-clipboard` 的单元测试，包括 Windows 剪贴板格式转换（纯 Rust，任何平台都能运行）
 - 密码工具核心测试：长度和字符约束、采样分布、随机源失败路径，可运行 `cargo test -p devtools-tools tool_password::model`
@@ -525,7 +525,7 @@ cargo test -p devtools-tools snapshot -- --ignored
 
 ## 当前限制
 
-- 网页翻译的输入法、账号登录 / OAuth、文件上传和跨屏 DPI 仍需双端专项验收；国内站点暂未做 DOM 自动填词，使用显式复制兜底
+- 网页翻译的输入法、账号登录 / OAuth、文件上传和跨屏 DPI 仍需双端专项验收；站点改版或页面尚未就绪时自动填词可能失效，使用显式复制兜底
 - 只支持 macOS 和 Windows；在其他平台上编译后，运行只会输出提示
 - Windows 版本只在 macOS 上做过类型检查，还没有在真实的 Windows 机器上运行验证
 - 剪贴板历史缺少 iCloud 同步、智能列表的自定义规则和条目编辑

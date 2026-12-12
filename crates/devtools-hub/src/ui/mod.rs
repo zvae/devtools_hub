@@ -394,6 +394,14 @@ impl HubApp {
                 AppEvent::TogglePanel => controller::toggle_panel(&self.shared),
                 AppEvent::PanelShown => self.on_shown(Page::Panel),
                 AppEvent::OpenSettings => self.on_shown(Page::Settings),
+                AppEvent::OpenTranslateSettings => {
+                    self.on_shown(Page::Settings);
+                    self.settings_view.reveal_translate = true;
+                    native_panel::show(
+                        Anchor::Placement(self.settings.placement),
+                        self.settings.window_size,
+                    );
+                }
                 AppEvent::OpenTool(action) => {
                     self.startup_hide_pending = false;
                     self.cancel_hotkey_recording();
@@ -424,6 +432,7 @@ impl HubApp {
                 AppEvent::HidePanel => self.hide_panel(true),
                 AppEvent::ShowSearch(entry) => self.open_search(entry),
                 AppEvent::ShowTranslate(text) => self.open_translate(text),
+                AppEvent::TranslateHotkey => self.on_translate_hotkey(),
                 AppEvent::Translate(event) => self.translate_event(event),
                 // 托盘"退出"：走正常关闭流程，让 on_exit 保存尺寸并停止索引（§4.6）。
                 AppEvent::Quit => {

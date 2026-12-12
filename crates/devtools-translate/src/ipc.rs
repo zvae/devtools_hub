@@ -46,7 +46,9 @@ pub(crate) fn parse(body: &str) -> Option<ToolbarMessage> {
     let message: ToolbarMessage = serde_json::from_str(body).ok()?;
     if let ToolbarMessage::Select { engine_id } | ToolbarMessage::CloseTab { engine_id } = &message
     {
-        crate::engines::engine(engine_id)?;
+        if !crate::engines::valid_engine_id(engine_id) {
+            return None;
+        }
     }
     if let ToolbarMessage::DragWindow { x, y } = &message {
         if !(0..=16384).contains(x) || !(0..TITLEBAR_HEIGHT).contains(y) {
