@@ -20,6 +20,15 @@ nav{display:flex;flex:1;min-width:0;align-self:stretch;align-items:center;overfl
 </div></header><div id="pending" hidden><span>待翻译</span><span id="preview"></span><button id="copy" data-action="copy_text">复制原文</button><button title="关闭原文提示" data-action="dismiss_text">×</button></div>
 <script>
 const send = (action, extra = {}) => window.ipc.postMessage(JSON.stringify({action,...extra}));
+const scheme = matchMedia('(prefers-color-scheme:dark)'); let reportedTheme;
+const reportTheme = () => {
+ if(document.documentElement.dataset.platform !== 'windows')return;
+ const rgb = getComputedStyle(document.documentElement).backgroundColor.match(/\d+/g)?.slice(0,3).map(Number);
+ if(!rgb || rgb.length !== 3)return;
+ const background = rgb[0] + rgb[1]*256 + rgb[2]*65536;
+ if(reportedTheme !== background){reportedTheme = background;send('theme',{background});}
+};
+scheme.addEventListener('change',()=>requestAnimationFrame(reportTheme));
 document.querySelectorAll('[data-action]').forEach(button => button.onclick = () => send(button.dataset.action));
 document.getElementById('titlebar').addEventListener('mousedown', event => {
  if(event.button !== 0 || event.target.closest('button,.tab')) return;
@@ -28,6 +37,7 @@ document.getElementById('titlebar').addEventListener('mousedown', event => {
 });
 window.render = state => {
  document.documentElement.dataset.platform = state.platform;
+ reportTheme();
  const tabs = document.getElementById('tabs'); tabs.replaceChildren();
  state.tabs.forEach(tab => {
   const group = document.createElement('div'); group.className = 'tab' + (tab.id === state.active ? ' active' : '');

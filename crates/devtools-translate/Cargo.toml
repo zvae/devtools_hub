@@ -32,6 +32,7 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["std", 
 block2.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+base64 = "0.23"
 windows-sys.workspace = true
 windows.workspace = true
 webview2-com = "0.39"

@@ -498,6 +498,8 @@ impl TranslateModule {
     }
     fn toolbar(&mut self, message: ToolbarMessage) -> Result<()> {
         match message {
+            #[cfg(windows)]
+            ToolbarMessage::Theme { .. } => {} // 本地 WebView 的主题回调已在原生层处理。
             ToolbarMessage::Ready => self.sync_toolbar(),
             ToolbarMessage::Select { engine_id } => {
                 anyhow::ensure!(

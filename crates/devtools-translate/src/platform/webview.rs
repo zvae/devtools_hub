@@ -35,6 +35,8 @@ pub(super) struct Window {
     tabs: HashMap<String, Tab>,
     toolbar: Rc<WebView>,
     #[cfg(windows)]
+    _toolbar_surface: Rc<ToolbarSurface>,
+    #[cfg(windows)]
     cache_view: Option<Rc<WebView>>,
     context: WebContext,
     native: Rc<NativeWindow>,
@@ -79,7 +81,9 @@ impl Window {
         let mut context = WebContext::new(Some(dir.join("webview/translate")));
         let [width, _] = native.client_size();
         let ipc_host = host.clone();
-        // 顶栏单独构建：内存存储、禁止任何导航、没有外部资源和弹窗。
+        #[cfg(windows)]
+        let theme_window = Rc::downgrade(&native);
+        // 顶栏单独构建：内存存储、禁止外部导航、没有外部资源和弹窗。
         let toolbar = WebViewBuilder::new_with_web_context(&mut context)
             .with_html(ipc::HTML)
             .with_incognito(true)
@@ -87,13 +91,20 @@ impl Window {
             .with_focused(false)
             .with_accept_first_mouse(true)
             .with_bounds(bounds(0.0, width, f64::from(ipc::TITLEBAR_HEIGHT)))
-            .with_navigation_handler(|url| url == "about:blank")
+            .with_navigation_handler(|url| ipc::toolbar_navigation_allowed(&url))
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             .with_ipc_handler(move |request| {
                 if request.uri().to_string() != "about:blank" {
                     return;
                 }
                 if let Some(message) = ipc::parse(request.body()) {
+                    #[cfg(windows)]
+                    if let ipc::ToolbarMessage::Theme { background } = message {
+                        if let Some(native) = theme_window.upgrade() {
+                            native.set_theme(background);
+                        }
+                        return;
+                    }
                     ipc_host.post_event(TranslateEvent::Window {
                         module_generation,
                         generation,
@@ -104,12 +115,22 @@ impl Window {
             .build_as_child(&*native)
             .context("创建翻译顶栏失败；Windows 请确认已安装 Microsoft Edge WebView2 Runtime")?;
         let toolbar = Rc::new(toolbar);
+        #[cfg(windows)]
+        let toolbar_surface = Rc::new(ToolbarSurface {
+            view: toolbar.clone(),
+            native: native.clone(),
+        });
+        #[cfg(windows)]
+        layout.attach(&toolbar_surface, true);
+        #[cfg(not(windows))]
         layout.attach(&toolbar, true);
         #[cfg(target_os = "macos")]
         let identifier = crate::data_store_identifier(dir)?;
         Ok(Self {
             tabs: HashMap::new(),
             toolbar,
+            #[cfg(windows)]
+            _toolbar_surface: toolbar_surface,
             #[cfg(windows)]
             cache_view: None,
             context,
@@ -215,6 +236,10 @@ impl Window {
 impl TranslateWindowHost for Window {
     fn show_or_focus(&mut self) {
         self.native.show();
+        #[cfg(windows)]
+        if let Err(error) = self.layout.apply(self.native.client_size()) {
+            tracing::warn!("显示翻译窗口后同步网页尺寸失败：{error:#}");
+        }
         if let Some(tab) = self.active_engine.as_ref().and_then(|id| self.tabs.get(id)) {
             if let Err(error) = tab.webview.focus() {
                 tracing::warn!("聚焦翻译网页失败：{error:#}");
@@ -435,7 +460,27 @@ fn webview_bounds(bounds: Bounds) -> Rect {
 }
 impl Surface for WebView {
     fn set_bounds(&self, bounds: Bounds) -> Result<()> {
-        Ok(WebView::set_bounds(self, webview_bounds(bounds))?)
+        WebView::set_bounds(self, webview_bounds(bounds))?;
+        #[cfg(windows)]
+        {
+            use wry::WebViewExtWindows;
+            unsafe {
+                self.controller().NotifyParentWindowPositionChanged()?;
+            }
+        }
+        Ok(())
+    }
+}
+#[cfg(windows)]
+struct ToolbarSurface {
+    view: Rc<WebView>,
+    native: Rc<NativeWindow>,
+}
+#[cfg(windows)]
+impl Surface for ToolbarSurface {
+    fn set_bounds(&self, bounds: Bounds) -> Result<()> {
+        Surface::set_bounds(&*self.view, bounds)?;
+        self.native.layout_toolbar(&self.view)
     }
 }
 impl Drop for Window {

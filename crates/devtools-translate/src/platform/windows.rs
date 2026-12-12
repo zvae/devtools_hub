@@ -10,6 +10,7 @@ use std::{
     rc::Rc,
     sync::{Arc, Once},
 };
+mod frame;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     System::{
@@ -25,16 +26,14 @@ use windows_sys::Win32::{
     },
 };
 
-fn frame_border(dpi: u32) -> i32 {
-    unsafe {
-        GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
-    }
-}
+// 窗口按钮和标题栏全部由 toolbar.html 绘制，只保留系统缩放与窗口菜单能力。
+const WINDOW_STYLE: u32 = (WS_OVERLAPPEDWINDOW & !WS_CAPTION) | WS_CLIPCHILDREN;
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
 }
 struct Callbacks {
+    frame: frame::Frame,
     host: Arc<dyn HostServices>,
     module_generation: u64,
     generation: u64,
@@ -65,6 +64,7 @@ impl NativeWindow {
         let class = wide("DevToolsTranslateWindow");
         let title = wide("翻译 · DevTools Hub");
         let mut callbacks = Box::new(Callbacks {
+            frame: frame::Frame::default(),
             host,
             module_generation,
             generation,
@@ -78,6 +78,9 @@ impl NativeWindow {
                 class_info.style = CS_DBLCLKS;
                 class_info.hInstance = instance;
                 class_info.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+                class_info.hbrBackground = windows_sys::Win32::Graphics::Gdi::GetStockObject(
+                    windows_sys::Win32::Graphics::Gdi::BLACK_BRUSH,
+                );
                 class_info.lpszClassName = class.as_ptr();
                 RegisterClassW(&class_info);
             });
@@ -92,8 +95,8 @@ impl NativeWindow {
                 right: width,
                 bottom: height,
             };
-            AdjustWindowRectExForDpi(&mut rect, WS_OVERLAPPEDWINDOW, 0, 0, dpi);
-            rect.top = -frame_border(dpi);
+            AdjustWindowRectExForDpi(&mut rect, WINDOW_STYLE, 0, 0, dpi);
+            rect.top = 0; // HTML 顶栏从窗口顶部开始，不保留系统标题栏。
             let area = callbacks
                 .host
                 .cursor_monitor()
@@ -106,7 +109,7 @@ impl NativeWindow {
                 0,
                 class.as_ptr(),
                 title.as_ptr(),
-                WS_OVERLAPPEDWINDOW,
+                WINDOW_STYLE,
                 x as i32,
                 y as i32,
                 rect.right - rect.left,
@@ -140,6 +143,7 @@ impl NativeWindow {
                 hwnd,
                 _callbacks: callbacks,
             };
+            this._callbacks.frame.update(hwnd);
             SetWindowPos(
                 hwnd,
                 null_mut(),
@@ -155,6 +159,14 @@ impl NativeWindow {
     }
     fn scale(&self) -> f64 {
         unsafe { f64::from(GetDpiForWindow(self.hwnd).max(96)) / 96.0 }
+    }
+    #[cfg(windows)]
+    pub fn layout_toolbar(&self, view: &wry::WebView) -> Result<()> {
+        use wry::WebViewExtWindows;
+        self._callbacks.frame.clip_toolbar(self.hwnd, view.hwnd().0)
+    }
+    pub fn set_theme(&self, background: u32) {
+        self._callbacks.frame.set_theme(self.hwnd, background);
     }
     pub fn show(&self) {
         unsafe {
@@ -301,8 +313,40 @@ unsafe extern "system" fn window_proc(
                 };
                 let top = (*rect).top;
                 DefWindowProcW(hwnd, message, wparam, lparam);
-                (*rect).top = top + frame_border(GetDpiForWindow(hwnd).max(96));
+                (*rect).top = top;
+                if IsZoomed(hwnd) != 0 {
+                    let dpi = GetDpiForWindow(hwnd).max(96);
+                    (*rect).top += GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi)
+                        + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                }
                 return 0;
+            }
+            WM_NCHITTEST => {
+                if let Some(hit) = frame::top_hit_test(hwnd, lparam) {
+                    return hit;
+                }
+            }
+            WM_ACTIVATE | WM_DWMCOMPOSITIONCHANGED => {
+                if let Some(callbacks) = callbacks {
+                    callbacks.frame.update(hwnd);
+                }
+            }
+            WM_PAINT => {
+                if let Some(callbacks) = callbacks {
+                    callbacks.frame.paint(hwnd);
+                    return 0;
+                }
+            }
+            WM_MOVE => {
+                if let Some(callbacks) = callbacks {
+                    let mut rect = RECT::default();
+                    GetClientRect(hwnd, &mut rect);
+                    let scale = f64::from(GetDpiForWindow(hwnd).max(96)) / 96.0;
+                    (callbacks.resize)([
+                        f64::from(rect.right) / scale,
+                        f64::from(rect.bottom) / scale,
+                    ]);
+                }
             }
             WM_CLOSE => {
                 if let Some(callbacks) = callbacks {
@@ -329,6 +373,9 @@ unsafe extern "system" fn window_proc(
                 }
             }
             WM_DPICHANGED => {
+                if let Some(callbacks) = callbacks {
+                    callbacks.frame.update(hwnd);
+                }
                 let rect = &*(lparam as *const RECT);
                 SetWindowPos(
                     hwnd,
@@ -354,8 +401,8 @@ unsafe extern "system" fn window_proc(
                     right: (640.0 * scale) as i32,
                     bottom: (460.0 * scale) as i32,
                 };
-                AdjustWindowRectExForDpi(&mut rect, WS_OVERLAPPEDWINDOW, 0, 0, dpi);
-                rect.top = -frame_border(dpi);
+                AdjustWindowRectExForDpi(&mut rect, WINDOW_STYLE, 0, 0, dpi);
+                rect.top = 0;
                 info.ptMinTrackSize.x = rect.right - rect.left;
                 info.ptMinTrackSize.y = rect.bottom - rect.top;
                 return 0;

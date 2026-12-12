@@ -1139,6 +1139,7 @@ name = "devtools-translate"
 version = "0.2.3"
 dependencies = [
  "anyhow",
+ "base64",
  "block2 0.6.2",
  "eframe",
  "egui",
