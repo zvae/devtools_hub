@@ -11,6 +11,7 @@ mod blobs;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
@@ -32,6 +33,12 @@ const SCHEMA_VERSION: i64 = 1;
 
 /// 内置的“收藏”列表 id。
 pub const FAVORITES_LIST_ID: i64 = 1;
+
+/// 串行化进程内所有 `Store::open` 的初始化阶段。全新空库首次切 WAL 时，若多个连接
+/// 并发初始化 `-shm`，失败的连接会缓存 readonly 状态，重试同一连接也无法恢复。
+/// 串行化后首个连接建好库，后续连接只读取 `user_version` 即可，消除该竞态。
+/// 锁仅覆盖 open（启动期），不影响打开之后各连接的并发读写。
+static OPEN_LOCK: Mutex<()> = Mutex::new(());
 
 /// 当前时间（Unix 毫秒）。
 pub fn now_ms() -> i64 {
@@ -93,12 +100,14 @@ impl Store {
 
     /// 打开（或创建）数据目录下的数据库。多个线程可以各自打开一个 `Store`，WAL 模式下读写互不阻塞。
     pub fn open(dir: &Path) -> Result<Self> {
+        // 持有至初始化完成才释放；锁中毒（初始化线程 panic）时也继续，避免永久阻塞。
+        let _guard = OPEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let blob_dir = dir.join(BLOB_DIR);
         fs::create_dir_all(&blob_dir)
             .with_context(|| format!("创建目录失败：{}", blob_dir.display()))?;
         let conn = Connection::open(dir.join(DB_FILE)).context("打开数据库失败")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        enable_wal(&conn)?;
+        retry_transient(|| enable_wal(&conn))?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let mut store = Self {
@@ -106,8 +115,13 @@ impl Store {
             dir: dir.to_path_buf(),
             blob_dir,
         };
-        store.migrate()?;
-        store.collect_orphan_blobs()?;
+        // 上面已用 OPEN_LOCK 串行化进程内的初始化；这里的重试兜底跨进程竞争，
+        // 且迁移与孤立载荷回收都是幂等的，重试安全。
+        retry_transient(|| {
+            store.migrate().context("初始化数据库结构失败")?;
+            store.collect_orphan_blobs().context("回收孤立载荷失败")?;
+            Ok(())
+        })?;
         Ok(store)
     }
 
@@ -574,20 +588,42 @@ impl Store {
     }
 }
 
-/// 切换到 WAL 模式。新建的数据库切换时需要独占锁，且 SQLite 不会为此调用 busy 等待，
-/// 多个连接同时打开时会直接返回 busy，因此这里自己重试。
+/// 切换到 WAL 模式。新建的数据库切换时需要独占锁，SQLite 不为此调用 busy 等待，
+/// 跨进程竞争时可能返回 busy/readonly，由调用方的 `retry_transient` 兜底。
 fn enable_wal(conn: &Connection) -> Result<()> {
+    conn.pragma_update(None, "journal_mode", "WAL")
+        .context("切换 WAL 模式失败")
+}
+
+/// 判断是否为 SQLite 的瞬时竞态错误：`BUSY`（独占锁竞争）或 `READONLY`
+/// （`-shm` 初始化竞态）。注意 context 包装后要遍历整条错误链——最深层是
+/// `ffi::Error` 而非 `rusqlite::Error`，只看 `root_cause()` 会漏判。
+fn is_transient_sqlite_error(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<rusqlite::Error>(),
+            Some(rusqlite::Error::SqliteFailure(e, _))
+                if matches!(
+                    e.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::ReadOnly
+                )
+        )
+    })
+}
+
+/// 重试 SQLite 的瞬时竞态错误，兜底 `OPEN_LOCK` 覆盖不到的跨进程竞争：
+/// 切 WAL 与首个写事务都可能遇到 `BUSY` 或 `READONLY`，SQLite 不会为它们自动
+/// busy 等待。重试 100 次 × 10ms，覆盖 1 秒的竞态窗口。
+fn retry_transient<T>(mut op: impl FnMut() -> Result<T>) -> Result<T> {
     let mut attempts = 0;
     loop {
-        match conn.pragma_update(None, "journal_mode", "WAL") {
-            Ok(()) => return Ok(()),
-            Err(rusqlite::Error::SqliteFailure(err, _))
-                if err.code == rusqlite::ErrorCode::DatabaseBusy && attempts < 100 =>
-            {
+        match op() {
+            Ok(value) => return Ok(value),
+            Err(err) if is_transient_sqlite_error(&err) && attempts < 100 => {
                 attempts += 1;
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            Err(err) => return Err(err).context("切换 WAL 模式失败"),
+            Err(err) => return Err(err),
         }
     }
 }
