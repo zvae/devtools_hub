@@ -18,7 +18,7 @@
   "hero_cta": "Download free",
   "source_cta": "Explore the source",
   "stage_note": "YOUR EVERYDAY WORKSPACE",
-  "stage_caption": "DETAIL PREVIEWS · CLICK TO VIEW FULL SIZE",
+  "stage_caption": "DETAIL PREVIEWS · CLICK TO ENLARGE",
   "strip_label": "ONE HUB. EVERYDAY TOOLS.",
   "strip_clipboard": "Clipboard",
   "strip_search": "File search",
@@ -98,5 +98,7 @@
   "closing_cta": "View the project on GitHub",
   "footer_license": "MIT license",
   "feedback": "Report an issue",
-  "full_size": "View the full-resolution screenshot"
+  "full_size": "Enlarge screenshot",
+  "preview_label": "Screenshot preview",
+  "preview_close": "Close preview"
 }

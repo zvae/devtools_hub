@@ -18,7 +18,7 @@
   "hero_cta": "免费下载",
   "source_cta": "查看源代码",
   "stage_note": "YOUR EVERYDAY WORKSPACE",
-  "stage_caption": "界面局部预览 · 点击截图查看原图",
+  "stage_caption": "界面局部预览 · 点击截图放大",
   "strip_label": "ONE HUB. EVERYDAY TOOLS.",
   "strip_clipboard": "剪贴板历史",
   "strip_search": "文件搜索",
@@ -98,5 +98,7 @@
   "closing_cta": "在 GitHub 上查看项目",
   "footer_license": "MIT 许可证",
   "feedback": "反馈问题",
-  "full_size": "点击查看完整原图"
+  "full_size": "点击放大预览",
+  "preview_label": "截图预览",
+  "preview_close": "关闭预览"
 }

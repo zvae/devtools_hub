@@ -6,6 +6,18 @@
 @media(prefers-reduced-motion:reduce){:root{scroll-behavior:auto}.button{transition:none}.button:hover{transform:none}}
 
 /* 首屏截图保持水平，以局部放大展示文字；点击可查看完整原图。 */
+.preview-open{overflow:hidden}
+.image-lightbox{max-width:calc(100vw - 32px);max-height:calc(100dvh - 32px);padding:46px 16px 16px;border:0;border-radius:16px;background:#17202eed;color:white;overflow:auto;box-shadow:0 24px 90px #0005}
+.image-lightbox::backdrop{background:#101829c9;backdrop-filter:blur(4px)}
+.image-lightbox:not([open]){display:none}
+.image-lightbox figure{display:flex;flex-direction:column;align-items:center;gap:12px}
+.image-lightbox img{width:auto;height:auto;max-width:100%;max-height:calc(100dvh - 155px);object-fit:contain;border-radius:8px}
+.image-lightbox figcaption{max-width:760px;font-size:12px;line-height:1.7;text-align:center;color:#d8e0ef}
+.image-lightbox form{margin:0}
+.preview-close{position:absolute;top:8px;right:10px;display:grid;place-items:center;width:34px;height:34px;border:1px solid #ffffff40;border-radius:8px;background:#ffffff18;color:white;font:26px/1 -apple-system,BlinkMacSystemFont,sans-serif;cursor:pointer}
+.preview-close:hover{background:#ffffff30}
+.preview-close:focus-visible{outline:2px solid white;outline-offset:2px}
+.hero-preview{cursor:zoom-in}
 .hero-preview{position:absolute;display:block;overflow:hidden;background:#f7f7f9;border:1px solid #cbd3e2;border-radius:12px;box-shadow:0 12px 28px #17234f15}
 .hero-preview:hover{border-color:#8c9fd5}
 .hero-preview img{max-width:none;height:auto}

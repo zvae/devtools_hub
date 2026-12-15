@@ -8,7 +8,8 @@
 
 - `website/templates/home.html`：中英文共用语义化模板。
 - `website/content/zh-CN.json`、`website/content/en.json`：对应语言的内容。
-- `website/assets/style.css`：响应式样式，无外部字体或脚本依赖。
+- `website/assets/style.css`：响应式样式，无外部字体依赖。
+- `website/assets/preview.js`：原生 dialog 截图预览，支持关闭按钮、空白处与 Esc 关闭，不改变页面地址与位置。
 - `scripts/build-website.py`：使用 Python 标准库生成 `_site/`，复用现有截图和应用图标。
 - `scripts/check-website.py`：验证内部资源、锚点、SEO 元数据与站点地图。
 - `.github/workflows/pages.yml`：生成、验证并部署 Pages。
@@ -45,7 +46,7 @@ python3 scripts/check-website.py
 - Open Graph、Twitter 分享标签、真实截图和替代文本。
 - 单一 H1、语义化段落、可抓取链接、跳转正文入口及键盘焦点。
 - 响应式布局、图片尺寸预留、首屏优先加载及非首屏图片延迟加载。
-- 样式文件名包含内容指纹，更新后使用新资源地址，避免旧缓存延迟生效。
+- 样式与预览脚本文件名包含内容指纹，更新后使用新资源地址，避免旧缓存延迟生效。
 - 错误页 `noindex`，正文无注册或登录屏障。
 
 **robots.txt 的位置**：本项目部署在 `/devtools_hub/` 子路径，Google 只读取域名根路径 `https://zvae.github.io/robots.txt`，不会将项目子目录里的 robots.txt 当作站点爬取规则。因此不生成容易误导的项目级 robots.txt。若以后有 `zvae.github.io` 用户站点，可在该站点根目录添加以下规则，但要先保留并合并已有站点规则：
