@@ -55,9 +55,9 @@
       <div class="hero-stage">
         <div class="stage-grid" aria-hidden="true"></div>
         <div class="stage-note"><span class="status-dot"></span>{{stage_note}}</div>
-        <img class="hero-json" src="{{asset_path}}screenshots/json-editor.png" alt="{{json_alt}}" width="1520" height="1120" fetchpriority="high">
-        <img class="hero-clipboard" src="{{asset_path}}screenshots/clipboard.png" alt="{{clipboard_alt}}" width="760" height="1280" fetchpriority="high">
-        <span class="stage-key" aria-hidden="true">⇧ ⌘ V</span>
+        <a class="hero-preview hero-json" href="{{asset_path}}screenshots/json-editor.png" title="{{full_size}}"><img src="{{asset_path}}screenshots/json-editor.png" alt="{{json_alt}}" width="1520" height="1120" fetchpriority="high"></a>
+        <a class="hero-preview hero-clipboard" href="{{asset_path}}screenshots/clipboard.png" title="{{full_size}}"><img src="{{asset_path}}screenshots/clipboard.png" alt="{{clipboard_alt}}" width="760" height="1280" fetchpriority="high"></a>
+        <span class="stage-key" aria-label="Shift Command V"><kbd>⇧</kbd><kbd>⌘</kbd><kbd>V</kbd></span>
         <span class="stage-caption">{{stage_caption}}</span>
       </div>
     </section>

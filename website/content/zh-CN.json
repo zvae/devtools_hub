@@ -18,7 +18,7 @@
   "hero_cta": "免费下载",
   "source_cta": "查看源代码",
   "stage_note": "YOUR EVERYDAY WORKSPACE",
-  "stage_caption": "剪贴板 + JSON 编辑器 / macOS 预览",
+  "stage_caption": "界面局部预览 · 点击截图查看原图",
   "strip_label": "ONE HUB. EVERYDAY TOOLS.",
   "strip_clipboard": "剪贴板历史",
   "strip_search": "文件搜索",
@@ -72,15 +72,31 @@
   "guide_link": "使用指南",
   "faq_title": "你可能想知道",
   "faqs": [
-    {"q": "DevTools Hub 免费吗？可以查看源码吗？", "a": "可以。项目原创代码与文档采用 MIT 许可证，允许在保留许可声明的条件下使用、修改和分发。第三方依赖、字体和资源遵循各自的许可，详见仓库中的第三方声明。"},
-    {"q": "支持哪些系统和处理器？", "a": "支持 macOS 与 Windows。当前正式发布包提供 Apple Silicon Mac 的 DMG 和 Windows x64 的 EXE；macOS 应用最低系统版本为 12，网页翻译模块需要 macOS 14+。其他 Mac 架构可参考仓库源码构建说明。"},
-    {"q": "需要注册账号或始终联网吗？", "a": "使用本地剪贴板、文件搜索、截图和开发工具无需注册账号。网页翻译需要联网，并可能受第三方网站登录要求影响；更新检查与安装包下载也需要连接 GitHub。"},
-    {"q": "安装后在哪里打开？", "a": "应用驻留在 macOS 菜单栏或 Windows 系统托盘。默认用 macOS 的 Shift + Command + V 或 Windows 的 Alt + Shift + V 打开剪贴板面板；也可点击图标，或在设置中修改快捷键。"},
-    {"q": "如何更新和反馈问题？", "a": "应用内可检查正式版更新，也可以从 GitHub Releases 下载。遇到问题请在 GitHub Issues 中附上系统、应用版本和复现步骤，并移除截图、日志中的敏感信息。"}
+    {
+      "q": "DevTools Hub 免费吗？可以查看源码吗？",
+      "a": "可以。项目原创代码与文档采用 MIT 许可证，允许在保留许可声明的条件下使用、修改和分发。第三方依赖、字体和资源遵循各自的许可，详见仓库中的第三方声明。"
+    },
+    {
+      "q": "支持哪些系统和处理器？",
+      "a": "支持 macOS 与 Windows。当前正式发布包提供 Apple Silicon Mac 的 DMG 和 Windows x64 的 EXE；macOS 应用最低系统版本为 12，网页翻译模块需要 macOS 14+。其他 Mac 架构可参考仓库源码构建说明。"
+    },
+    {
+      "q": "需要注册账号或始终联网吗？",
+      "a": "使用本地剪贴板、文件搜索、截图和开发工具无需注册账号。网页翻译需要联网，并可能受第三方网站登录要求影响；更新检查与安装包下载也需要连接 GitHub。"
+    },
+    {
+      "q": "安装后在哪里打开？",
+      "a": "应用驻留在 macOS 菜单栏或 Windows 系统托盘。默认用 macOS 的 Shift + Command + V 或 Windows 的 Alt + Shift + V 打开剪贴板面板；也可点击图标，或在设置中修改快捷键。"
+    },
+    {
+      "q": "如何更新和反馈问题？",
+      "a": "应用内可检查正式版更新，也可以从 GitHub Releases 下载。遇到问题请在 GitHub Issues 中附上系统、应用版本和复现步骤，并移除截图、日志中的敏感信息。"
+    }
   ],
   "closing_title": "工具在进步，也欢迎你参与。",
   "closing_description": "查看实现、提出建议，或一起补上日常工作里缺少的那一块。",
   "closing_cta": "在 GitHub 上查看项目",
   "footer_license": "MIT 许可证",
-  "feedback": "反馈问题"
+  "feedback": "反馈问题",
+  "full_size": "点击查看完整原图"
 }

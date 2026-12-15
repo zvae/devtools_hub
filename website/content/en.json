@@ -18,7 +18,7 @@
   "hero_cta": "Download free",
   "source_cta": "Explore the source",
   "stage_note": "YOUR EVERYDAY WORKSPACE",
-  "stage_caption": "CLIPBOARD + JSON EDITOR / macOS PREVIEW",
+  "stage_caption": "DETAIL PREVIEWS · CLICK TO VIEW FULL SIZE",
   "strip_label": "ONE HUB. EVERYDAY TOOLS.",
   "strip_clipboard": "Clipboard",
   "strip_search": "File search",
@@ -72,15 +72,31 @@
   "guide_link": "User guide",
   "faq_title": "A few useful answers.",
   "faqs": [
-    {"q": "Is DevTools Hub free and open source?", "a": "Yes. Original project code and documentation use the MIT license, allowing use, modification and distribution with the required notices. Third-party dependencies, fonts and resources retain their respective licenses; see the repository's third-party notices."},
-    {"q": "Which systems and processors are supported?", "a": "The app supports macOS and Windows. Stable downloads currently include an Apple Silicon Mac DMG and a Windows x64 EXE. The macOS application requires macOS 12 or later; its web translation module needs macOS 14+. See the repository for source build instructions for other Mac architectures."},
-    {"q": "Do I need an account or a permanent internet connection?", "a": "Local clipboard history, file search, screenshots and developer utilities need no account. Web translation needs internet access and may be subject to third-party site login requirements. Update checks and installation downloads also need access to GitHub."},
-    {"q": "Where do I open the app after installation?", "a": "Look in the macOS menu bar or Windows system tray. The default clipboard shortcut is Shift + Command + V on macOS and Alt + Shift + V on Windows. You can also click the icon or customize shortcuts in settings. The app interface is currently in Chinese; this website and the README provide English documentation."},
-    {"q": "How do I update or report an issue?", "a": "Check for stable updates inside the app or download from GitHub Releases. For issues, include your operating system, application version and steps to reproduce in GitHub Issues. Remove sensitive information from screenshots and logs."}
+    {
+      "q": "Is DevTools Hub free and open source?",
+      "a": "Yes. Original project code and documentation use the MIT license, allowing use, modification and distribution with the required notices. Third-party dependencies, fonts and resources retain their respective licenses; see the repository's third-party notices."
+    },
+    {
+      "q": "Which systems and processors are supported?",
+      "a": "The app supports macOS and Windows. Stable downloads currently include an Apple Silicon Mac DMG and a Windows x64 EXE. The macOS application requires macOS 12 or later; its web translation module needs macOS 14+. See the repository for source build instructions for other Mac architectures."
+    },
+    {
+      "q": "Do I need an account or a permanent internet connection?",
+      "a": "Local clipboard history, file search, screenshots and developer utilities need no account. Web translation needs internet access and may be subject to third-party site login requirements. Update checks and installation downloads also need access to GitHub."
+    },
+    {
+      "q": "Where do I open the app after installation?",
+      "a": "Look in the macOS menu bar or Windows system tray. The default clipboard shortcut is Shift + Command + V on macOS and Alt + Shift + V on Windows. You can also click the icon or customize shortcuts in settings. The app interface is currently in Chinese; this website and the README provide English documentation."
+    },
+    {
+      "q": "How do I update or report an issue?",
+      "a": "Check for stable updates inside the app or download from GitHub Releases. For issues, include your operating system, application version and steps to reproduce in GitHub Issues. Remove sensitive information from screenshots and logs."
+    }
   ],
   "closing_title": "Built in the open. Better together.",
   "closing_description": "Explore the implementation, suggest an improvement or contribute the tool your everyday work is missing.",
   "closing_cta": "View the project on GitHub",
   "footer_license": "MIT license",
-  "feedback": "Report an issue"
+  "feedback": "Report an issue",
+  "full_size": "View the full-resolution screenshot"
 }
