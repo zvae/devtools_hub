@@ -274,7 +274,7 @@ cargo run -p devtools-hub -- --show --data-dir /tmp/dth-dev
 - `--pasteboard <名称>`：监听一个私有的命名剪贴板，不影响系统剪贴板（仅 macOS）
 - `--snip`：启动后立即截屏
 - `--pin <图片>`：启动后把图片贴到屏幕上
-- `--licenses <新文件路径>`：导出内嵌的项目及第三方许可 HTML，不启动界面或剪贴板监听，也不覆盖已有文件。Windows 例如 `DevTools-Hub-0.2.3-windows-x64.exe --licenses licenses.html`；macOS 可运行 `.app/Contents/MacOS/devtools-hub --licenses licenses.html`
+- `--licenses <新文件路径>`：导出内嵌的项目及第三方许可 HTML，不启动界面或剪贴板监听，也不覆盖已有文件。Windows 例如 `DevTools-Hub-0.2.4-windows-x64.exe --licenses licenses.html`；macOS 可运行 `.app/Contents/MacOS/devtools-hub --licenses licenses.html`
 
 ### Windows
 
