@@ -1,4 +1,4 @@
-//! 设置页底部的版本信息：版本号、检查更新、新版本的下载与安装、仓库地址。
+//! “关于与更新”分类的版本信息：版本号、检查更新、新版本的下载与安装、仓库地址。
 
 use egui::{Align, Layout, RichText, Ui};
 
@@ -10,7 +10,7 @@ use crate::ui::HubApp;
 use crate::update::{self, Install, Release, Status, REPOSITORY};
 
 impl HubApp {
-    /// 设置页底部：版本号、检查更新与仓库地址。返回要在浏览器中打开的地址。
+    /// 版本号、检查更新与仓库地址。返回要在浏览器中打开的地址。
     pub(super) fn about_section(
         &self,
         ui: &mut Ui,

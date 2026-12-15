@@ -1,6 +1,6 @@
 //! 通用、外观、粘贴、鼠标中键、截屏与贴图、记录分组。
 
-use egui::{Key, RichText, Sense, Ui, Vec2};
+use egui::{RichText, Sense, Ui, Vec2};
 
 use super::rows::{divider, hint, hint_text, row, switch_row};
 use crate::hotkey::HotkeyAction;
@@ -8,20 +8,17 @@ use crate::platform::{floating, keyboard, login_item, panel::Placement, screen};
 use crate::settings::{Retention, Settings, POLL_INTERVALS};
 use crate::ui::icons::{self, Icon};
 use crate::ui::style::Palette;
-use crate::ui::widgets::{icon_button, keycaps};
 use crate::ui::HubApp;
-use crate::{hotkey, keys, platform};
+use crate::{keys, platform};
 
 impl HubApp {
-    /// 通用：唤起快捷键（录制）、出现位置、失焦隐藏、登录时启动、自动检查更新。
+    /// 通用：出现位置、失焦隐藏与登录时启动。
     pub(super) fn general_section(
         &mut self,
         ui: &mut Ui,
         palette: &Palette,
         settings: &mut Settings,
     ) {
-        self.hotkey_row(ui, palette, settings, HotkeyAction::Panel);
-        divider(ui, palette);
         row(ui, "出现位置", |ui| {
             egui::ComboBox::from_id_salt("placement")
                 .width(120.0)
@@ -50,110 +47,9 @@ impl HubApp {
                 Err(err) => self.settings_view.message = Some(format!("{err:#}")),
             }
         }
-        divider(ui, palette);
-        switch_row(
-            ui,
-            palette,
-            "自动检查更新",
-            &mut settings.auto_check_updates,
-        );
-        hint(
-            ui,
-            palette,
-            "启动时和之后每天检查一次 GitHub 上是否有新版本",
-        );
     }
 
-    /// 一个全局快捷键：键帽与“录制”按钮；录制时等待按下新的组合键，esc 取消。
-    pub(super) fn hotkey_row(
-        &mut self,
-        ui: &mut Ui,
-        palette: &Palette,
-        settings: &mut Settings,
-        action: HotkeyAction,
-    ) {
-        if self.settings_view.recording_hotkey == Some(action) {
-            row(ui, action.label(), |ui| {
-                ui.label(RichText::new("请按下新的组合键…").color(palette.accent));
-            });
-            hint(
-                ui,
-                palette,
-                &format!(
-                    "需要包含 {} 中的至少一个（F1–F12 可以单独使用），{} 取消",
-                    keys::MODIFIER_HINT,
-                    keys::ESCAPE
-                ),
-            );
-            let pressed = ui.input(|i| {
-                i.events.iter().find_map(|event| match event {
-                    egui::Event::Key {
-                        key,
-                        pressed: true,
-                        modifiers,
-                        ..
-                    } => Some((*key, *modifiers)),
-                    _ => None,
-                })
-            });
-            match pressed {
-                Some((Key::Escape, _)) => {
-                    self.settings_view.recording_hotkey = None;
-                    self.apply_hotkey(action);
-                }
-                Some((key, modifiers)) => {
-                    if let Some(spec) = hotkey::from_egui(modifiers, key) {
-                        *settings.hotkey_mut(action) = spec;
-                        self.settings_view.recording_hotkey = None;
-                        // 录制期间注销了旧快捷键，这里无论是否变化都重新注册。
-                        if settings.hotkey(action) == self.settings.hotkey(action) {
-                            self.apply_hotkey(action);
-                        }
-                    }
-                }
-                None => {}
-            }
-        } else {
-            row(ui, action.label(), |ui| {
-                if ui.button("录制").clicked() {
-                    // 同时只录制一个：先恢复正在录制的那个。
-                    self.cancel_hotkey_recording();
-                    self.settings_view.recording_hotkey = Some(action);
-                    // 避免录制时按下旧快捷键直接触发（例如把面板关掉）。
-                    if let Some(service) = &mut self.hotkeys {
-                        service.suspend(action);
-                    }
-                }
-                // 删除：清空后 `apply_hotkey` 会注销这个组合键，功能不再关联任何快捷键。
-                if !settings.hotkey(action).trim().is_empty()
-                    && icon_button(ui, Icon::Trash, false, palette)
-                        .on_hover_text("删除快捷键，之后这个功能不再有快捷键")
-                        .clicked()
-                {
-                    settings.hotkey_mut(action).clear();
-                }
-                let parts = hotkey::display_parts(settings.hotkey(action));
-                if parts.is_empty() {
-                    ui.label(hint_text("未设置", palette.faint));
-                } else {
-                    let keys: Vec<&str> = parts.iter().map(String::as_str).collect();
-                    keycaps(ui, &keys, palette);
-                }
-            });
-            let default = Settings::default().hotkey(action).to_string();
-            let restore = format!("恢复默认 {}", hotkey::display(&default));
-            if settings.hotkey(action) != default
-                && ui.link(RichText::new(restore).size(11.5)).clicked()
-            {
-                *settings.hotkey_mut(action) = default;
-            }
-        }
-        if let Some(error) = &self.hotkey_errors[action.index()] {
-            ui.label(hint_text(error.clone(), palette.warn));
-        }
-    }
-
-    /// 文件搜索：开关、快捷键、索引说明与入口（§4.3：默认关闭，用户主动开启）。
+    /// 文件搜索：开关、快捷键设置链接、索引说明与入口（§4.3：默认关闭，用户主动开启）。
     pub(super) fn search_section(
         &mut self,
         ui: &mut Ui,
@@ -167,7 +63,7 @@ impl HubApp {
             "关闭时不占用任何后台线程、不建立索引；另存为独立的搜索设置文件，首次开启会建立索引",
         );
         divider(ui, palette);
-        self.hotkey_row(ui, palette, settings, HotkeyAction::Search);
+        self.shortcut_link(ui, palette, settings, HotkeyAction::Search);
         divider(ui, palette);
         row(ui, "打开搜索页", |ui| {
             if ui.button("立即搜索…").clicked() {
@@ -185,10 +81,10 @@ impl HubApp {
         );
     }
 
-    /// 截屏与贴图：两个快捷键、屏幕录制权限（macOS）与操作说明。
+    /// 截屏与贴图：快捷键设置链接、屏幕录制权限（macOS）与操作说明。
     pub(super) fn snip_section(&mut self, ui: &mut Ui, palette: &Palette, settings: &mut Settings) {
         let command = |key: &str| keys::shortcut(&[keys::COMMAND, key]);
-        self.hotkey_row(ui, palette, settings, HotkeyAction::Snip);
+        self.shortcut_link(ui, palette, settings, HotkeyAction::Snip);
         hint(
             ui,
             palette,
@@ -204,7 +100,7 @@ impl HubApp {
             ),
         );
         divider(ui, palette);
-        self.hotkey_row(ui, palette, settings, HotkeyAction::Pin);
+        self.shortcut_link(ui, palette, settings, HotkeyAction::Pin);
         let opacity = if floating::OPACITY_SUPPORTED {
             format!("，{}+滚轮调整不透明度", keys::COMMAND)
         } else {

@@ -282,9 +282,11 @@ fn snapshot_panel_and_settings() {
         harness.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
         harness.run_steps(3);
         assert_eq!(harness.state().page, Page::Settings);
+        harness.set_size(egui::vec2(820.0, 640.0));
+        harness.run_steps(3);
         save(&mut harness, &format!("settings-{suffix}"));
         // 拉高窗口，检查整页设置的布局。
-        harness.set_size(egui::vec2(380.0, 1900.0));
+        harness.set_size(egui::vec2(820.0, 900.0));
         harness.run_steps(3);
         save(&mut harness, &format!("settings-full-{suffix}"));
         // 窗口背景是液态玻璃时多出“外观”分组（背景透明度滑块），底色变成半透明。
@@ -599,6 +601,7 @@ fn snapshot_new_list_for_item() {
 #[test]
 #[ignore = "需要 GPU 离屏渲染，手动运行"]
 fn snapshot_tabs() {
+    use egui_kittest::kittest::Queryable;
     let dir = tempfile::tempdir().unwrap();
     seed(&mut Store::open(dir.path()).unwrap());
     for (theme, suffix) in [(egui::Theme::Dark, "dark"), (egui::Theme::Light, "light")] {
@@ -628,13 +631,16 @@ fn snapshot_tabs() {
 
         // 右键菜单里的“编辑分类标签…”：打开设置页并滚动到“分类标签”分组。
         harness.state_mut().apply_actions(vec![Action::EditTabs]);
+        harness.set_size(egui::vec2(820.0, 640.0));
         harness.run_steps(12);
         assert_eq!(harness.state().page, Page::Settings);
         save(&mut harness, &format!("settings-tabs-{suffix}"));
 
         // “收藏”上移一位，重新打开“链接”，返回面板后标签按新顺序显示。
-        click_at(&mut harness, FAVORITES_UP, egui::PointerButton::Primary);
-        click_at(&mut harness, LINK_TOGGLE, egui::PointerButton::Primary);
+        harness.get_by_label("上移收藏").click();
+        harness.run_steps(3);
+        harness.get_by_label("显示链接").click();
+        harness.run_steps(3);
         let tabs: Vec<Tab> = harness
             .state()
             .settings
@@ -656,6 +662,8 @@ fn snapshot_tabs() {
         harness.key_press(Key::Escape);
         harness.run_steps(4);
         assert_eq!(harness.state().page, Page::Panel);
+        harness.set_size(egui::vec2(380.0, 640.0));
+        harness.run_steps(3);
         save(&mut harness, &format!("tabs-reordered-{suffix}"));
 
         // 恢复默认，下一个主题从头开始。
@@ -702,10 +710,6 @@ fn drag_between(harness: &mut Harness<'_, HubApp>, from: egui::Pos2, to: egui::P
 
 /// 380×640 的面板里右上角“+”的位置。
 const PLUS_BUTTON: egui::Pos2 = egui::pos2(350.0, 68.0);
-/// 设置页滚动到“分类标签”分组后，“收藏”一行的上移按钮与“链接”一行的开关。
-const FAVORITES_UP: egui::Pos2 = egui::pos2(264.0, 295.0);
-const LINK_TOGGLE: egui::Pos2 = egui::pos2(334.0, 178.0);
-
 /// 面板里最后一张卡片（第 6 条）的纵坐标。
 const MENU_CARD_Y: f32 = 580.0;
 
@@ -944,6 +948,7 @@ fn snapshot_update_prompt() {
         // 菜单栏的“发现新版本”：打开设置页并滚动到底部的更新信息。
         // （测试程序不在 .app 里，不支持应用内安装，显示的是浏览器下载。）
         harness.state_mut().on_shown(Page::Settings);
+        harness.set_size(egui::vec2(820.0, 640.0));
         harness.state().shared.post(AppEvent::RevealUpdate);
         harness.run_steps(4);
         assert!(!harness.state().settings_view.reveal_update);
@@ -959,6 +964,7 @@ fn snapshot_update_prompt() {
         harness.run_steps(3);
         save(&mut harness, &format!("update-downloading-{suffix}"));
         harness.state_mut().page = Page::Panel;
+        harness.set_size(egui::vec2(380.0, 640.0));
         harness.run_steps(3);
         save(&mut harness, &format!("update-panel-downloading-{suffix}"));
 
@@ -969,6 +975,7 @@ fn snapshot_update_prompt() {
             ))
         });
         harness.state_mut().reveal_update();
+        harness.set_size(egui::vec2(820.0, 640.0));
         harness.run_steps(4);
         save(&mut harness, &format!("update-install-failed-{suffix}"));
         harness
@@ -1396,7 +1403,7 @@ fn snapshot_translate_m2_custom_website_settings() {
         settings,
     );
     let mut harness = Harness::builder()
-        .with_size(egui::vec2(520.0, 1240.0))
+        .with_size(egui::vec2(820.0, 1040.0))
         .with_pixels_per_point(1.5)
         .wgpu()
         .build_ui_state(|ui, app: &mut HubApp| app.draw(ui), app);
@@ -1438,7 +1445,7 @@ fn snapshot_translate_empty_websites_still_allow_management() {
         settings,
     );
     let mut harness = Harness::builder()
-        .with_size(egui::vec2(520.0, 900.0))
+        .with_size(egui::vec2(820.0, 900.0))
         .with_pixels_per_point(1.5)
         .wgpu()
         .build_ui_state(|ui, app: &mut HubApp| app.draw(ui), app);
@@ -1755,4 +1762,156 @@ fn compact_card_arrow_opens_its_item_and_preserves_preview_shortcuts_and_menu() 
     assert_eq!(harness.state().settings.panel_mode, PanelMode::Split);
     assert_eq!(harness.query_all_by_label("预览").count(), 0);
     assert_eq!(harness.state().panel.selected, 3);
+}
+
+#[test]
+#[ignore = "需要 GPU 离屏渲染，手动运行"]
+fn snapshot_settings_categories() {
+    use super::settings_page::navigation::{Category, ModulePage};
+    let dir = tempfile::tempdir().unwrap();
+    seed(&mut Store::open(dir.path()).unwrap());
+    for (theme, suffix) in [(egui::Theme::Dark, "dark"), (egui::Theme::Light, "light")] {
+        let mut harness = harness_for(dir.path(), theme, egui::vec2(820.0, 640.0), |app| {
+            app.on_shown(Page::Settings);
+        });
+        for (category, name) in [
+            (Category::General, "general"),
+            (Category::Clipboard, "clipboard"),
+            (Category::Shortcuts, "shortcuts"),
+            (Category::Modules, "modules"),
+            (Category::Privacy, "privacy"),
+            (Category::Data, "data"),
+            (Category::About, "about"),
+        ] {
+            harness.state_mut().settings_view.category = category;
+            harness.run_steps(4);
+            save(&mut harness, &format!("settings-nav-{name}-{suffix}"));
+        }
+        harness.state_mut().settings_view.category = Category::Modules;
+        for (module, name) in [
+            (ModulePage::Translate, "translate"),
+            (ModulePage::Snip, "snip"),
+            (ModulePage::Tools, "tools"),
+        ] {
+            harness.state_mut().settings_view.module = module;
+            harness.run_steps(4);
+            save(&mut harness, &format!("settings-nav-{name}-{suffix}"));
+        }
+        harness.state_mut().settings_view.category = Category::General;
+        harness.state_mut().backdrop = Backdrop::Glass;
+        harness.run_steps(4);
+        save(&mut harness, &format!("settings-nav-appearance-{suffix}"));
+        harness.set_size(egui::vec2(740.0, 500.0));
+        harness.run_steps(4);
+        save(&mut harness, &format!("settings-nav-min-{suffix}"));
+    }
+}
+
+#[test]
+#[ignore = "需要 GPU 离屏渲染，手动运行"]
+fn snapshot_settings_layout_switch() {
+    use crate::settings::SettingsLayout;
+    let dir = tempfile::tempdir().unwrap();
+    seed(&mut Store::open(dir.path()).unwrap());
+    for (theme, suffix) in [(egui::Theme::Dark, "dark"), (egui::Theme::Light, "light")] {
+        for (layout, name, width) in [
+            (SettingsLayout::Categorized, "categorized", 820.0),
+            (SettingsLayout::Classic, "classic", 380.0),
+        ] {
+            let mut harness = harness_for(dir.path(), theme, egui::vec2(width, 640.0), |app| {
+                app.settings.settings_layout = layout;
+                app.on_shown(Page::Settings);
+            });
+            save(&mut harness, &format!("settings-layout-{name}-{suffix}"));
+            if layout == SettingsLayout::Classic {
+                harness.state_mut().settings_view.reveal_tabs = true;
+                harness.run_steps(12);
+                save(
+                    &mut harness,
+                    &format!("settings-layout-classic-tabs-{suffix}"),
+                );
+                harness.state_mut().settings_view.reveal_translate = true;
+                harness.run_steps(12);
+                save(
+                    &mut harness,
+                    &format!("settings-layout-classic-translate-{suffix}"),
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "需要 GPU 离屏渲染，手动运行"]
+fn snapshot_settings_fixed_header_with_glass() {
+    use super::settings_page::navigation::Category;
+    use eframe::egui_wgpu::RendererOptions;
+    use egui_kittest::wgpu::{create_render_state, default_wgpu_setup, WgpuTestRenderer};
+    let dir = tempfile::tempdir().unwrap();
+    for (theme, suffix) in [(egui::Theme::Light, "light"), (egui::Theme::Dark, "dark")] {
+        let state = create_render_state(default_wgpu_setup(), RendererOptions::PREDICTABLE);
+        let settings = Settings::default();
+        let app = HubApp::build(
+            egui::Context::default(),
+            Shared::new(&settings),
+            Store::open(dir.path()).unwrap(),
+            dir.path().to_path_buf(),
+            settings,
+        );
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(820.0, 640.0))
+            .with_pixels_per_point(2.0)
+            .renderer(WgpuTestRenderer::from_render_state(state.clone()))
+            .build_ui_state(|ui, app: &mut HubApp| app.draw(ui), app);
+        let ctx = harness.ctx.clone();
+        style::install(&ctx);
+        ctx.set_theme(theme);
+        let app = harness.state_mut();
+        app.ctx = ctx;
+        app.liquid = Some(super::LiquidGlass::new(&state));
+        app.backdrop = Backdrop::Glass;
+        app.on_shown(Page::Settings);
+        app.settings_view.category = Category::Shortcuts;
+        harness.run_steps(6);
+        let before = harness.render().unwrap();
+        harness.hover_at(egui::pos2(600.0, 440.0));
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            phase: egui::TouchPhase::Move,
+            delta: egui::vec2(0.0, -450.0),
+            modifiers: Modifiers::NONE,
+        });
+        harness.run_steps(12);
+        let after = harness.render().unwrap();
+        let prefix = after.width() as usize * 4 * 220;
+        assert_eq!(
+            &before.as_raw()[..prefix],
+            &after.as_raw()[..prefix],
+            "滚动内容不能透到固定标题和工具栏后面"
+        );
+        after
+            .save(output_dir().join(format!("settings-fixed-header-glass-{suffix}.png")))
+            .unwrap();
+    }
+}
+
+#[test]
+#[ignore = "需要 GPU 离屏渲染，手动运行"]
+fn snapshot_settings_theme_selector() {
+    use crate::settings::ThemeMode;
+    let dir = tempfile::tempdir().unwrap();
+    for (mode, theme, name) in [
+        (ThemeMode::Light, egui::Theme::Light, "light"),
+        (ThemeMode::Dark, egui::Theme::Dark, "dark"),
+        (ThemeMode::System, egui::Theme::Light, "system"),
+    ] {
+        let mut harness = harness_for(dir.path(), theme, egui::vec2(820.0, 640.0), |app| {
+            app.settings.theme_mode = mode;
+            app.ctx.set_theme(mode.preference());
+            app.on_shown(Page::Settings);
+        });
+        harness.input_mut().system_theme = Some(theme);
+        harness.run_steps(4);
+        save(&mut harness, &format!("settings-theme-{name}"));
+    }
 }

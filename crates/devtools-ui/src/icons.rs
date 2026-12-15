@@ -11,6 +11,11 @@ use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 pub enum Icon {
     Search,
     Gear,
+    Shield,
+    Info,
+    Sun,
+    Moon,
+    Monitor,
     Pin,
     Plus,
     Back,
@@ -313,6 +318,70 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 painter.circle_filled(g.p(2.9, y), g.r(1.0), color);
                 line(&[(5.8, y), (13.8, y)]);
             }
+        }
+        Icon::Sun => {
+            painter.circle_stroke(g.p(8.0, 8.0), g.r(2.8), stroke);
+            for angle in 0..8 {
+                let a = angle as f32 * TAU / 8.0;
+                let direction = Vec2::angled(a);
+                painter.line_segment(
+                    [
+                        g.p(8.0, 8.0) + direction * g.r(4.7),
+                        g.p(8.0, 8.0) + direction * g.r(6.5),
+                    ],
+                    stroke,
+                );
+            }
+        }
+        Icon::Moon => closed(
+            &[
+                (10.4, 1.9),
+                (10.0, 4.3),
+                (10.7, 7.0),
+                (12.4, 9.0),
+                (14.0, 9.6),
+                (12.5, 12.2),
+                (9.7, 13.8),
+                (6.5, 13.5),
+                (3.8, 11.5),
+                (2.3, 8.5),
+                (2.8, 5.3),
+                (5.0, 2.8),
+                (7.9, 1.8),
+                (10.4, 1.9),
+            ],
+            false,
+        ),
+        Icon::Monitor => {
+            painter.rect_stroke(
+                g.rect(1.8, 2.8, 14.2, 11.4),
+                g.r(1.4),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+            line(&[(8.0, 11.4), (8.0, 14.0)]);
+            line(&[(5.0, 14.0), (11.0, 14.0)]);
+        }
+        Icon::Shield => {
+            closed(
+                &[
+                    (8.0, 1.8),
+                    (13.5, 4.0),
+                    (13.0, 9.0),
+                    (11.0, 12.2),
+                    (8.0, 14.2),
+                    (5.0, 12.2),
+                    (3.0, 9.0),
+                    (2.5, 4.0),
+                ],
+                false,
+            );
+            line(&[(5.5, 8.0), (7.2, 9.7), (10.6, 6.2)]);
+        }
+        Icon::Info => {
+            painter.circle_stroke(g.p(8.0, 8.0), g.r(6.1), stroke);
+            painter.circle_filled(g.p(8.0, 4.8), g.r(0.8), color);
+            line(&[(8.0, 7.3), (8.0, 11.5)]);
         }
         Icon::ChevronUp => line(&[(3.0, 10.5), (8.0, 5.5), (13.0, 10.5)]),
         Icon::ChevronDown => line(&[(3.0, 5.5), (8.0, 10.5), (13.0, 5.5)]),

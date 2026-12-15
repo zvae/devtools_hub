@@ -76,7 +76,12 @@ pub fn show_panel(shared: &Shared, open_settings: bool) {
         });
         return;
     }
-    panel::show(Anchor::Placement(shared.placement()), shared.panel_size());
+    let size = if open_settings {
+        shared.settings_size()
+    } else {
+        shared.panel_size()
+    };
+    panel::show(Anchor::Placement(shared.placement()), size);
     shared.post(if open_settings {
         AppEvent::OpenSettings
     } else {

@@ -124,6 +124,9 @@ impl HotkeyService {
     pub fn apply(&mut self, action: HotkeyAction, spec: &str) -> Result<(), String> {
         self.apply_registered(RegisteredAction::Host(action), spec)
     }
+    pub fn suspend_tool(&mut self, id: &'static str) {
+        self.suspend_registered(RegisteredAction::Tool(id));
+    }
     pub fn apply_tool(&mut self, id: &'static str, spec: &str) -> Result<(), String> {
         self.apply_registered(RegisteredAction::Tool(id), spec)
     }

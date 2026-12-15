@@ -89,6 +89,9 @@ impl HubApp {
                         });
                     });
                 });
+                if !config.enabled && self.is_recording_tool_hotkey(tool.id) {
+                    self.cancel_hotkey_recording();
+                }
                 state.show_body_unindented(ui, |ui| {
                     if config.version > 1 {
                         ui.label(hint_text(
@@ -98,29 +101,14 @@ impl HubApp {
                     } else if !config.enabled {
                         hint(ui, palette, "启用后可设置快捷键和工具选项");
                     } else {
-                        let hotkey = config
-                            .hotkey
-                            .get_or_insert_with(|| tool.default_hotkey.into());
-                        row(ui, "全局快捷键", |ui| {
-                            ui.add(
-                                style::text_field(hotkey)
-                                    .desired_width(162.0_f32.min(ui.available_width()))
-                                    .background_color(palette.field)
-                                    .hint_text("未设置"),
-                            );
-                        });
-                        hint(
+                        self.tool_hotkey_row(
                             ui,
                             palette,
-                            if cfg!(target_os = "macos") {
-                                "留空不启用快捷键，例如 Cmd+Shift+J"
-                            } else {
-                                "留空不启用快捷键，例如 Ctrl+Shift+J"
-                            },
+                            tool.id,
+                            "全局快捷键",
+                            tool.default_hotkey,
+                            config,
                         );
-                        if let Some(error) = self.tool_hotkey_errors.get(tool.id) {
-                            ui.label(hint_text(error, palette.warn));
-                        }
                         // 仅展开并启用的工具才创建实例，保留其他工具的惰性加载。
                         if let Err(error) = self.tools.settings_ui(tool.id, ui, config) {
                             ui.label(hint_text(error, palette.warn));
@@ -129,6 +117,41 @@ impl HubApp {
                     }
                     ui.add_space(6.0);
                 });
+            });
+        }
+    }
+    pub(super) fn tool_shortcuts_section(
+        &mut self,
+        ui: &mut Ui,
+        palette: &Palette,
+        draft: &mut Settings,
+    ) {
+        hint(ui, palette, "点击录制后按下组合键；删除后不再占用该快捷键");
+        for (index, tool) in devtools_tools::registrations().iter().enumerate() {
+            if index > 0 {
+                divider(ui, palette);
+            }
+            let config = draft.modules.entry(tool.id.into()).or_default();
+            ui.push_id(tool.id, |ui| {
+                if config.version > 1 {
+                    row(ui, tool.name, |ui| {
+                        ui.label(hint_text("配置只读", palette.warn));
+                    });
+                    return;
+                }
+                ui.add_enabled_ui(config.enabled, |ui| {
+                    self.tool_hotkey_row(
+                        ui,
+                        palette,
+                        tool.id,
+                        tool.name,
+                        tool.default_hotkey,
+                        config,
+                    );
+                });
+                if !config.enabled {
+                    hint(ui, palette, "启用工具后可设置快捷键");
+                }
             });
         }
     }

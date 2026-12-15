@@ -48,9 +48,18 @@ impl HubApp {
                 } else {
                     palette.weak
                 };
-                ui.label(RichText::new(label).color(color));
+                ui.label(RichText::new(&label).color(color));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    changed |= toggle(ui, &mut setting.visible, palette).changed();
+                    let visible = toggle(ui, &mut setting.visible, palette);
+                    visible.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::WidgetType::Checkbox,
+                            ui.is_enabled(),
+                            setting.visible,
+                            format!("显示{label}"),
+                        )
+                    });
+                    changed |= visible.changed();
                     ui.add_space(4.0);
                     ui.spacing_mut().item_spacing.x = 0.0;
                     let down = ui
@@ -58,6 +67,13 @@ impl HubApp {
                             icon_button(ui, Icon::ChevronDown, false, palette)
                         })
                         .inner;
+                    down.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Button,
+                            index + 1 < count,
+                            format!("下移{label}"),
+                        )
+                    });
                     if down.on_hover_text("下移").clicked() {
                         swap = Some((index, index + 1));
                     }
@@ -66,6 +82,13 @@ impl HubApp {
                             icon_button(ui, Icon::ChevronUp, false, palette)
                         })
                         .inner;
+                    up.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Button,
+                            index > 0,
+                            format!("上移{label}"),
+                        )
+                    });
                     if up.on_hover_text("上移").clicked() {
                         swap = Some((index - 1, index));
                     }

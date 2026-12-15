@@ -153,6 +153,35 @@ pub enum PanelMode {
     Split,
 }
 
+/// 应用主题偏好，默认跟随系统。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    Light,
+    Dark,
+    #[default]
+    System,
+}
+
+impl ThemeMode {
+    pub fn preference(self) -> egui::ThemePreference {
+        match self {
+            Self::Light => egui::ThemePreference::Light,
+            Self::Dark => egui::ThemePreference::Dark,
+            Self::System => egui::ThemePreference::System,
+        }
+    }
+}
+
+/// 设置页面的组织方式，与剪贴板面板布局独立。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsLayout {
+    #[default]
+    Categorized,
+    Classic,
+}
+
 /// 保存在数据目录 `settings.json` 中的全部设置。缺少的字段用默认值，旧版本的设置文件也能读。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -183,6 +212,13 @@ pub struct Settings {
     pub panel_mode: PanelMode,
     /// 双栏布局的面板大小（逻辑像素）。
     pub split_window_size: [f32; 2],
+    /// 分类设置页的独立窗口尺寸（逻辑像素）。
+    pub settings_size: [f32; 2],
+    pub settings_layout: SettingsLayout,
+    /// 浅色、深色或跟随系统，启动时恢复并实时应用。
+    pub theme_mode: ThemeMode,
+    /// 经典长页设置的独立窗口尺寸。
+    pub classic_settings_size: [f32; 2],
     /// 在其他应用中按下鼠标中键时弹出快捷面板（对应 uTools 的“鼠标按键弹出：按下鼠标中键”）。
     pub middle_click: bool,
     /// 提取文字窗口大小（逻辑像素）。
@@ -229,6 +265,10 @@ impl Default for Settings {
             window_size: [380.0, 640.0],
             panel_mode: PanelMode::Compact,
             split_window_size: [760.0, 640.0],
+            settings_size: [820.0, 640.0],
+            settings_layout: SettingsLayout::Categorized,
+            theme_mode: ThemeMode::System,
+            classic_settings_size: [380.0, 640.0],
             middle_click: true,
             ocr_size: [860.0, 560.0],
             panel_transparency: 60,
@@ -248,6 +288,24 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn settings_window_size(&self) -> [f32; 2] {
+        self.settings_size_for(self.settings_layout)
+    }
+
+    pub fn settings_size_for(&self, layout: SettingsLayout) -> [f32; 2] {
+        match layout {
+            SettingsLayout::Categorized => self.settings_size,
+            SettingsLayout::Classic => self.classic_settings_size,
+        }
+    }
+
+    pub fn set_settings_size(&mut self, layout: SettingsLayout, size: [f32; 2]) {
+        match layout {
+            SettingsLayout::Categorized => self.settings_size = size,
+            SettingsLayout::Classic => self.classic_settings_size = size,
+        }
+    }
+
     /// 当前布局对应的面板大小。
     pub fn panel_size(&self) -> [f32; 2] {
         self.panel_size_for(self.panel_mode)
@@ -431,6 +489,43 @@ mod tests {
         assert_eq!(settings.panel_mode, PanelMode::Compact);
         assert_eq!(settings.panel_size(), [420.0, 620.0]);
         assert_eq!(settings.split_window_size, [760.0, 640.0]);
+        assert_eq!(settings.settings_size, [820.0, 640.0]);
+    }
+
+    #[test]
+    fn theme_preference_defaults_to_system_and_round_trips() {
+        let settings: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.theme_mode, ThemeMode::System);
+        for theme_mode in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark] {
+            let settings = Settings {
+                theme_mode,
+                ..Settings::default()
+            };
+            let encoded = serde_json::to_string(&settings).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Settings>(&encoded).unwrap(),
+                settings
+            );
+        }
+    }
+
+    #[test]
+    fn settings_layout_choice_and_both_sizes_round_trip() {
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.settings_layout, SettingsLayout::Categorized);
+        assert_eq!(settings.settings_window_size(), [820.0, 640.0]);
+        settings.set_settings_size(SettingsLayout::Categorized, [900.0, 700.0]);
+        settings.set_settings_size(SettingsLayout::Classic, [420.0, 650.0]);
+        settings.settings_layout = SettingsLayout::Classic;
+        assert_eq!(settings.settings_window_size(), [420.0, 650.0]);
+        let dir = tempfile::tempdir().unwrap();
+        settings.save(dir.path()).unwrap();
+        let loaded = Settings::load(dir.path()).unwrap();
+        assert_eq!(loaded, settings);
+        assert_eq!(
+            loaded.settings_size_for(SettingsLayout::Categorized),
+            [900.0, 700.0]
+        );
     }
 
     #[test]

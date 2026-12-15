@@ -91,6 +91,9 @@ impl HubApp {
             } else {
                 ""
             };
+            if self.is_recording_tool_hotkey(d.id) {
+                continue;
+            }
             if let Some(hotkeys) = &mut self.hotkeys {
                 match hotkeys.apply_tool(d.id, spec) {
                     Ok(()) => {

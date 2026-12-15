@@ -63,7 +63,7 @@ impl HubApp {
         }
         ui.add_enabled_ui(settings.translate_enabled, |ui| {
             divider(ui, palette);
-            self.hotkey_row(ui, palette, settings, HotkeyAction::Translate);
+            self.shortcut_link(ui, palette, settings, HotkeyAction::Translate);
             hint(ui, palette, "在其他应用中选中文字后按快捷键，会先读取选区再打开翻译；无选区时照常打开，翻译窗口已聚焦时再次按下会收起");
             if crate::platform::PASTE_NEEDS_PERMISSION {
                 hint(ui, palette, "读取选中文字需要系统“辅助功能”权限，与中键翻译使用相同权限");

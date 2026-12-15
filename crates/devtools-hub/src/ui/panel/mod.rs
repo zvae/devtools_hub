@@ -683,7 +683,8 @@ mod layout_tests {
         })
         .textures_delta
         .clear();
-        assert_eq!(app.settings.split_window_size, [860.0, 680.0]);
+        assert_eq!(app.settings.settings_size, [860.0, 680.0]);
+        assert_eq!(app.settings.split_window_size, [760.0, 640.0]);
         assert_eq!(app.settings.window_size, [380.0, 640.0]);
         app.page = super::super::Page::QuickActions;
         ctx.run_ui(input, |_| {

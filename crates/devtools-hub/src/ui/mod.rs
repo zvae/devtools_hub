@@ -42,7 +42,7 @@ use crate::hotkey::{HotkeyAction, HotkeyService};
 use crate::platform::pasteboard::Pasteboard;
 use crate::platform::{floating, keyboard, panel as native_panel, Anchor, Backdrop, Placement};
 use crate::selection::{self, Selection};
-use crate::settings::{PanelMode, Settings};
+use crate::settings::{PanelMode, Settings, SettingsLayout};
 use crate::shared::{AppEvent, Shared};
 use crate::tray::Tray;
 use crate::update::{self, Release};
@@ -313,6 +313,7 @@ impl HubApp {
         let search_host = HostBridge::new(shared.clone());
         let translate_host = translate_host::TranslateHost::new(shared.clone(), ctx.clone());
         settings.migrate_tools();
+        ctx.set_theme(settings.theme_mode.preference());
         Self {
             ctx,
             shared,
@@ -397,13 +398,19 @@ impl HubApp {
             match event {
                 AppEvent::TogglePanel => controller::toggle_panel(&self.shared),
                 AppEvent::PanelShown => self.on_shown(Page::Panel),
-                AppEvent::OpenSettings => self.on_shown(Page::Settings),
+                AppEvent::OpenSettings => {
+                    self.on_shown(Page::Settings);
+                    native_panel::show(
+                        Anchor::Placement(self.settings.placement),
+                        self.settings.settings_window_size(),
+                    );
+                }
                 AppEvent::OpenTranslateSettings => {
                     self.on_shown(Page::Settings);
                     self.settings_view.reveal_translate = true;
                     native_panel::show(
                         Anchor::Placement(self.settings.placement),
-                        self.settings.panel_size(),
+                        self.settings.settings_window_size(),
                     );
                 }
                 AppEvent::OpenTool(action) => {
@@ -460,7 +467,7 @@ impl HubApp {
         // 已经被主动显示，就不要再执行启动时的隐藏。
         self.startup_hide_pending = false;
         self.cancel_hotkey_recording();
-        self.set_page(page);
+        self.set_page_after_resize(page);
         self.accessibility_ok = keyboard::accessibility_trusted(false);
         self.panel.reset_for_show();
         if page == Page::Settings {
@@ -472,10 +479,28 @@ impl HubApp {
     ///
     /// 离开搜索页时完成尺寸保存、空格行为复位与最小尺寸恢复；进入时聚焦输入框。
     fn set_page(&mut self, to: Page) {
+        self.switch_page(to, true);
+    }
+
+    /// 托盘/全局快捷键已调整原生尺寸时，不把新尺寸写到上一页面。
+    fn set_page_after_resize(&mut self, to: Page) {
+        self.switch_page(to, false);
+    }
+
+    fn switch_page(&mut self, to: Page, save_size: bool) {
         let from = self.page;
         if from == to {
             self.apply_min_size();
             return;
+        }
+        if (from == Page::Settings || to == Page::Settings)
+            && save_size
+            && self.remember_viewport_size()
+        {
+            self.persist_settings();
+        }
+        if from == Page::Settings {
+            self.cancel_hotkey_recording();
         }
         if from == Page::Ocr {
             self.ocr.cancel();
@@ -497,15 +522,33 @@ impl HubApp {
             }
         }
         self.apply_min_size();
+        if to == Page::Settings {
+            self.resize_window(self.settings.settings_window_size());
+        } else if from == Page::Settings && to == Page::Panel {
+            self.resize_window(self.settings.panel_size());
+        }
+    }
+
+    fn resize_window(&self, size: [f32; 2]) {
+        if !native_panel::set_size(size) {
+            self.ctx
+                .send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                    size[0], size[1],
+                )));
+        }
+        self.ctx.request_repaint();
     }
 
     /// 共用窗口切页时恢复该页面的最小尺寸，避免双栏限制影响快捷面板。
     fn apply_min_size(&self) {
         let min = if self.page == Page::Search {
             egui::vec2(800.0, 480.0)
-        } else if matches!(self.page, Page::Panel | Page::Settings)
-            && self.settings.panel_mode == PanelMode::Split
-        {
+        } else if self.page == Page::Settings {
+            match self.settings.settings_layout {
+                SettingsLayout::Categorized => egui::vec2(740.0, 500.0),
+                SettingsLayout::Classic => egui::vec2(360.0, 480.0),
+            }
+        } else if self.page == Page::Panel && self.settings.panel_mode == PanelMode::Split {
             egui::vec2(600.0, 360.0)
         } else {
             egui::vec2(240.0, 120.0)
@@ -527,12 +570,19 @@ impl HubApp {
             return false;
         }
         match self.page {
-            Page::Panel | Page::Settings => {
+            Page::Panel => {
                 let mode = self.settings.panel_mode;
                 if size == self.settings.panel_size_for(mode) {
                     return false;
                 }
                 self.settings.set_panel_size(mode, size);
+            }
+            Page::Settings => {
+                if size == self.settings.settings_window_size() {
+                    return false;
+                }
+                self.settings
+                    .set_settings_size(self.settings.settings_layout, size);
             }
             Page::Ocr => {
                 if size == self.settings.ocr_size {

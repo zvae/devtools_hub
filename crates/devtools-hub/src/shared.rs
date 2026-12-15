@@ -129,6 +129,7 @@ pub struct Shared {
     /// 剪贴板面板的大小（逻辑像素）。窗口也用作快捷面板和 JSON 编辑器，
     /// 快捷键和托盘弹出面板时据此恢复大小。
     panel_size: Mutex<[f32; 2]>,
+    settings_size: Mutex<[f32; 2]>,
     update: Mutex<UpdateState>,
     events: Mutex<VecDeque<AppEvent>>,
     ctx: OnceLock<egui::Context>,
@@ -154,6 +155,7 @@ impl Shared {
             }),
             placement: Mutex::new(settings.placement),
             panel_size: Mutex::new(settings.panel_size()),
+            settings_size: Mutex::new(settings.settings_window_size()),
             update: Mutex::new(UpdateState::default()),
             events: Mutex::new(VecDeque::new()),
             ctx: OnceLock::new(),
@@ -172,6 +174,7 @@ impl Shared {
         };
         *self.placement.lock().unwrap() = settings.placement;
         *self.panel_size.lock().unwrap() = settings.panel_size();
+        *self.settings_size.lock().unwrap() = settings.settings_window_size();
         self.middle_click
             .store(settings.middle_click, Ordering::Relaxed);
         self.auto_check_updates
@@ -190,6 +193,10 @@ impl Shared {
 
     pub fn panel_size(&self) -> [f32; 2] {
         *self.panel_size.lock().unwrap()
+    }
+
+    pub fn settings_size(&self) -> [f32; 2] {
+        *self.settings_size.lock().unwrap()
     }
 
     /// 检查更新与安装状态的快照。
