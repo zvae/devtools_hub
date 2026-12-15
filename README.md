@@ -1,9 +1,49 @@
-# DevTools Hub
+# DevTools Hub — macOS / Windows 桌面开发工具箱
 
+**简体中文** | [English](README.en.md)
+
+[官方网站](https://zvae.github.io/devtools_hub/) · [下载最新正式版](https://github.com/zvae/devtools_hub/releases/latest) · [更新记录](https://github.com/zvae/devtools_hub/releases) · [问题反馈](https://github.com/zvae/devtools_hub/issues)
+
+![支持 macOS 和 Windows](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-2852e8)
+[![MIT 许可证](https://img.shields.io/badge/license-MIT-2852e8)](LICENSE)
 
 DevTools Hub 用 Rust + egui 编写，支持 macOS 和 Windows，提供剪贴板历史管理、文件搜索、网页聚合翻译、JSON 编辑、时间戳转换、随机密码生成、Base64 / URL / UTF-8 编解码、文本反转义、截屏和贴图。
 
 鼠标中键快捷面板支持：选中 JSON、时间戳、日期或 Base64 / URL / UTF-8 编码文本后按中键，可直接带入对应工具；没有选中内容时列出常用功能。也可以右键菜单栏 / 托盘图标，从「工具」子菜单直接打开 JSON 编辑器、时间戳转换、密码生成器和三个编解码工具。
+
+## 下载与安装
+
+从 [GitHub Releases 最新正式版](https://github.com/zvae/devtools_hub/releases/latest) 的 **Assets** 选择安装包：
+
+| 平台 | 安装包 | 安装方式 |
+| --- | --- | --- |
+| macOS 12+，Apple Silicon（M 系列） | `DevTools-Hub-<版本>-macos-arm64.dmg` | 打开 DMG，把 DevTools Hub 拖到「应用程序」后启动 |
+| Windows 10 / 11，x64 | `DevTools-Hub-<版本>-windows-x64.exe` | 下载后直接运行，应用驻留在系统托盘 |
+
+- **macOS 首次运行**：当前包使用自签名或临时签名，未经过 Apple 公证，必要时在「系统设置 › 隐私与安全性」允许打开。自动粘贴、中键面板需「辅助功能」权限；截图需「屏幕录制」权限。具体见下文 [macOS 权限](#macos-权限)。
+- **网页翻译**：macOS 需要 14+；Windows 需要 Microsoft Edge WebView2 Runtime。其他本地工具无需注册账号；翻译、检查更新与下载安装包需要联网。
+- **Intel Mac**：目前没有预编译安装包，可参考下文 [运行](#运行) 与 [打包成 macOS .app](#打包成-macos-app) 从源码构建。
+- **版本说明**：本 README 描述当前主分支；下载包的功能以对应正式版更新记录为准，草稿版本不作为正式下载。
+
+## 快速上手
+
+1. 启动后，点击 macOS 菜单栏或 Windows 托盘中的 DevTools Hub 图标。
+2. 按 `⇧⌘V`（macOS）或 `Alt+Shift+V`（Windows）打开剪贴板历史，搜索后回车粘贴。
+3. 右键图标，在「工具」菜单打开 JSON 编辑器、时间戳转换、密码生成器与编解码工具。
+4. 在设置中启用文件搜索、网页翻译等可选模块，并按自己的习惯调整全局快捷键与隐私规则。
+
+## 主要能力
+
+| 功能 | 可以做什么 |
+| --- | --- |
+| 剪贴板历史 | 保存文本、链接、图片和文件；搜索、收藏、列表、原格式或纯文本粘贴 |
+| 文件搜索 | 本地索引、文件名与路径查询、类型与时间筛选、系统缩略图 |
+| 截图与贴图 | 区域 / 滚动截图、标注、马赛克、置顶参考图、OCR 文字提取 |
+| JSON 编辑器 | 格式化、压缩、转义、错误定位与路径过滤 |
+| 开发小工具 | 时间戳转换、安全随机密码、Base64 / URL / UTF-8 编解码、文本反转义 |
+| 网页聚合翻译 | 多家翻译网站、选中文字带入、自定义网址与按需加载 |
+
+剪贴板历史和文件索引保存在本机。可设置应用排除、记录上限与清理规则；网页翻译会连接第三方网站，更新检查与下载会连接 GitHub。详见下文 [功能](#功能) 与 [免责声明](#免责声明)。
 
 实现与维护说明：
 
@@ -12,6 +52,7 @@ DevTools Hub 用 Rust + egui 编写，支持 macOS 和 Windows，提供剪贴板
 - 文件搜索：[docs/devtools-search-实现说明.md](docs/devtools-search-实现说明.md)
 - 网页翻译：[docs/devtools-translate-实现说明.md](docs/devtools-translate-实现说明.md)
 - 发布与第三方许可：[docs/发布与第三方许可.md](docs/发布与第三方许可.md)
+- 官网部署与搜索优化：[docs/官网与SEO.md](docs/官网与SEO.md)
 
 
 ## 界面预览

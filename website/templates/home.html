@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="{{lang}}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{title}}</title>
+  <meta name="description" content="{{description}}">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <meta name="theme-color" content="#f6f7fb">
+  <link rel="canonical" href="{{canonical}}">
+  <link rel="alternate" hreflang="zh-CN" href="{{base}}/">
+  <link rel="alternate" hreflang="en" href="{{base}}/en/">
+  <link rel="alternate" hreflang="x-default" href="{{base}}/">
+  <link rel="icon" type="image/png" href="{{asset_path}}logo.png">
+  <link rel="apple-touch-icon" href="{{asset_path}}logo.png">
+  <link rel="stylesheet" href="{{asset_path}}style.css">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="DevTools Hub">
+  <meta property="og:title" content="{{title}}">
+  <meta property="og:description" content="{{description}}">
+  <meta property="og:url" content="{{canonical}}">
+  <meta property="og:locale" content="{{locale}}">
+  <meta property="og:locale:alternate" content="{{alternate_locale}}">
+  <meta property="og:image" content="{{base}}/assets/screenshots/file-search.png">
+  <meta property="og:image:width" content="2200">
+  <meta property="og:image:height" content="1360">
+  <meta property="og:image:alt" content="{{search_alt}}">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{{title}}">
+  <meta name="twitter:description" content="{{description}}">
+  <meta name="twitter:image" content="{{base}}/assets/screenshots/file-search.png">
+  {{verification}}
+  <script type="application/ld+json">{{structured_data}}</script>
+</head>
+<body>
+  <a class="skip" href="#main">{{skip}}</a>
+  <header class="site-header wrap">
+    <a class="brand" href="{{home_path}}" aria-label="DevTools Hub {{home_label}}"><img src="{{asset_path}}logo.png" alt="" width="36" height="36">DevTools Hub<span class="brand-tag">DESKTOP TOOLKIT</span></a>
+    <nav aria-label="{{nav_label}}">
+      <a href="#features">{{nav_features}}</a>
+      <a href="#download">{{nav_download}}</a>
+      <a href="https://github.com/zvae/devtools_hub">GitHub <span aria-hidden="true">↗</span></a>
+      <a class="language" href="{{language_path}}" lang="{{other_lang}}" hreflang="{{other_lang}}">{{language_name}}</a>
+    </nav>
+  </header>
+  <main id="main">
+    <section class="hero wrap">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="status-dot"></span>{{eyebrow}}</p>
+        <h1>{{hero_line1}}<br><span>{{hero_line2}}</span></h1>
+        <p class="lead">{{hero_description}}</p>
+        <div class="actions"><a class="button primary" href="#download">{{hero_cta}} <span aria-hidden="true">↓</span></a><a class="text-link" href="https://github.com/zvae/devtools_hub">{{source_cta}} <span aria-hidden="true">↗</span></a></div>
+        <div class="hero-facts"><span>macOS & Windows</span><span>Rust + egui</span><span>MIT</span></div>
+      </div>
+      <div class="hero-stage">
+        <div class="stage-grid" aria-hidden="true"></div>
+        <div class="stage-note"><span class="status-dot"></span>{{stage_note}}</div>
+        <img class="hero-json" src="{{asset_path}}screenshots/json-editor.png" alt="{{json_alt}}" width="1520" height="1120" fetchpriority="high">
+        <img class="hero-clipboard" src="{{asset_path}}screenshots/clipboard.png" alt="{{clipboard_alt}}" width="760" height="1280" fetchpriority="high">
+        <span class="stage-key" aria-hidden="true">⇧ ⌘ V</span>
+        <span class="stage-caption">{{stage_caption}}</span>
+      </div>
+    </section>
+    <div class="tool-strip"><div class="wrap strip-inner"><span>{{strip_label}}</span><span>{{strip_clipboard}}</span><span>{{strip_search}}</span><span>{{strip_capture}}</span><span>JSON</span><span>OCR</span><span>{{strip_translate}}</span></div></div>
+    <section class="section wrap" id="features">
+      <div class="section-heading"><div><p class="eyebrow">01 / {{features_kicker}}</p><h2>{{features_title}}</h2></div><p>{{features_description}}</p></div>
+      <div class="feature-grid">
+        <article class="feature-card"><span class="feature-number">01</span><h3>{{clipboard_title}}</h3><p>{{clipboard_text}}</p><span class="card-tag">{{clipboard_tag}}</span></article>
+        <article class="feature-card"><span class="feature-number">02</span><h3>{{search_title}}</h3><p>{{search_text}}</p><span class="card-tag">ext:pdf · size:&gt;10MB</span></article>
+        <article class="feature-card"><span class="feature-number">03</span><h3>{{capture_title}}</h3><p>{{capture_text}}</p><span class="card-tag">{{capture_tag}}</span></article>
+        <article class="feature-card"><span class="feature-number">04</span><h3>{{json_title}}</h3><p>{{json_text}}</p><span class="card-tag">.list[].name</span></article>
+        <article class="feature-card"><span class="feature-number">05</span><h3>{{tools_title}}</h3><p>{{tools_text}}</p><span class="card-tag">Base64 · URL · UTF-8</span></article>
+        <article class="feature-card"><span class="feature-number">06</span><h3>{{translate_title}}</h3><p>{{translate_text}}</p><span class="card-tag">{{translate_tag}}</span></article>
+      </div>
+    </section>
+    <section class="showcase section wrap">
+      <div class="section-heading"><div><p class="eyebrow">02 / {{preview_kicker}}</p><h2>{{preview_title}}</h2></div><p>{{preview_description}}</p></div>
+      <figure class="wide-preview"><div class="preview-bar"><span class="window-dots" aria-hidden="true">● ● ●</span><span>DevTools Hub / {{search_title}}</span><span>01</span></div><img src="{{asset_path}}screenshots/file-search.png" alt="{{search_alt}}" width="2200" height="1360" loading="lazy" decoding="async"><figcaption>{{search_caption}}</figcaption></figure>
+      <div class="preview-pair">
+        <figure><div class="small-preview"><img src="{{asset_path}}screenshots/screenshot-annotation.png" alt="{{capture_alt}}" width="1600" height="1000" loading="lazy" decoding="async"></div><figcaption><strong>{{capture_title}}</strong><span>{{capture_caption}}</span></figcaption></figure>
+        <figure><div class="small-preview quick-preview"><img src="{{asset_path}}screenshots/quick-panel.png" alt="{{quick_alt}}" width="632" height="492" loading="lazy" decoding="async"></div><figcaption><strong>{{quick_title}}</strong><span>{{quick_caption}}</span></figcaption></figure>
+      </div>
+    </section>
+    <section class="privacy wrap"><div><p class="eyebrow">{{privacy_kicker}}</p><h2>{{privacy_title}}</h2></div><div><p>{{privacy_text}}</p><a class="text-link" href="{{readme_url}}">{{privacy_cta}} <span aria-hidden="true">↗</span></a></div></section>
+    <section class="section wrap" id="download">
+      <div class="section-heading"><div><p class="eyebrow">03 / {{download_kicker}}</p><h2>{{download_title}}</h2></div><p>{{download_description}}</p></div>
+      <div class="download-grid">
+        <article class="download-card"><span class="platform-mark" aria-hidden="true">⌘</span><h3>macOS</h3><p>{{mac_description}}</p><a class="button primary" href="{{mac_download}}">{{mac_cta}} <span aria-hidden="true">↓</span></a><p class="install-note">{{mac_note}}</p></article>
+        <article class="download-card"><span class="platform-mark" aria-hidden="true">⊞</span><h3>Windows</h3><p>{{windows_description}}</p><a class="button primary" href="{{windows_download}}">{{windows_cta}} <span aria-hidden="true">↓</span></a><p class="install-note">{{windows_note}}</p></article>
+      </div>
+      <p class="release-note">{{release_note}} <a href="https://github.com/zvae/devtools_hub/releases/latest">{{release_link}} ↗</a> · <a href="{{readme_url}}">{{guide_link}} ↗</a></p>
+    </section>
+    <section class="section wrap faq" id="faq"><div><p class="eyebrow">04 / FAQ</p><h2>{{faq_title}}</h2></div><div class="faq-items">{{faq_items}}</div></section>
+    <section class="closing wrap"><div><p class="eyebrow">BUILT IN THE OPEN</p><h2>{{closing_title}}</h2><p>{{closing_description}}</p></div><a class="button secondary" href="https://github.com/zvae/devtools_hub">{{closing_cta}} <span aria-hidden="true">↗</span></a></section>
+  </main>
+  <footer class="wrap site-footer"><a class="brand" href="{{home_path}}"><img src="{{asset_path}}logo.png" alt="" width="28" height="28">DevTools Hub</a><span>© 2026 zvae · {{footer_license}}</span><div><a href="https://github.com/zvae/devtools_hub/issues">{{feedback}}</a><a href="{{readme_url}}">{{guide_link}}</a><a href="{{language_path}}" lang="{{other_lang}}">{{language_name}}</a></div></footer>
+</body>
+</html>
