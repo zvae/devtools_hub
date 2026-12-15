@@ -3,7 +3,11 @@
 //! JSON、JWT、颜色和 URL 不改变历史条目的 `ContentKind`，只在面板显示时识别，
 //! 这样不会影响已有筛选、搜索和粘贴行为。
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{hash_map::DefaultHasher, HashMap, VecDeque},
+    hash::{Hash, Hasher},
+    sync::Arc,
+};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 
@@ -11,6 +15,8 @@ use devtools_clipboard::{ClipItem, ContentKind, Store};
 
 /// 智能识别前允许解析的最大字符数。
 const MAX_CHARS: usize = 20_000;
+/// 卡片摘要的最大字符数；完整内容只在预览区显示。
+const CARD_SUMMARY_MAX_CHARS: usize = 400;
 /// 解析缓存的最大条目数。
 const MAX_ENTRIES: usize = 300;
 
@@ -54,19 +60,58 @@ impl SmartPreview {
     }
 }
 
+/// 条目的轻量指纹：SQLite 在删除后可能复用 id，必须确认还是同一条内容。
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Fingerprint {
+    kind: i64,
+    created_at_ms: i64,
+    byte_size: i64,
+    title_hash: u64,
+}
+
+impl Fingerprint {
+    fn of(item: &ClipItem) -> Self {
+        let mut hasher = DefaultHasher::new();
+        item.title.hash(&mut hasher);
+        Self {
+            kind: item.kind.as_i64(),
+            created_at_ms: item.created_at_ms,
+            byte_size: item.byte_size,
+            title_hash: hasher.finish(),
+        }
+    }
+}
+
+struct CacheEntry {
+    fingerprint: Fingerprint,
+    preview: Option<Arc<SmartPreview>>,
+}
+
 /// 按条目 id 缓存智能识别结果；`None` 也缓存，避免每帧重复解析失败内容。
+///
+/// 命中时校验指纹，避免清空历史或清理后 id 被新条目复用却显示旧预览；
+/// 超过上限按最近最少使用淘汰，不再整表清空。
 #[derive(Default)]
 pub(crate) struct SmartPreviewCache {
-    map: HashMap<i64, Option<Arc<SmartPreview>>>,
+    map: HashMap<i64, CacheEntry>,
+    /// 从最久未用到最近使用。
+    order: VecDeque<i64>,
 }
 
 impl SmartPreviewCache {
     pub(crate) fn clear(&mut self) {
         self.map.clear();
+        self.order.clear();
     }
 
     pub(crate) fn forget(&mut self, id: i64) {
         self.map.remove(&id);
+        self.order.retain(|&item| item != id);
+    }
+
+    fn touch(&mut self, id: i64) {
+        self.order.retain(|&item| item != id);
+        self.order.push_back(id);
     }
 
     pub(super) fn get(&mut self, store: &Store, item: &ClipItem) -> Option<Arc<SmartPreview>> {
@@ -76,21 +121,45 @@ impl SmartPreviewCache {
         ) {
             return None;
         }
-        if let Some(preview) = self.map.get(&item.id) {
-            return preview.clone();
+        let fingerprint = Fingerprint::of(item);
+        if let Some(entry) = self.map.get(&item.id) {
+            if entry.fingerprint == fingerprint {
+                let preview = entry.preview.clone();
+                self.touch(item.id);
+                return preview;
+            }
+            self.forget(item.id);
         }
         if self.map.len() >= MAX_ENTRIES {
-            self.map.clear();
+            if let Some(oldest) = self.order.pop_front() {
+                self.map.remove(&oldest);
+            }
         }
-        let preview = store
-            .text(item.id)
-            .ok()
-            .flatten()
-            .and_then(|text| classify(&text))
-            .map(Arc::new);
-        self.map.insert(item.id, preview.clone());
+        // 读库失败可能只是瞬时的，不缓存，下一帧再试。
+        let preview = match store.text(item.id) {
+            Ok(Some(text)) => classify(&text).map(Arc::new),
+            Ok(None) => None,
+            Err(_) => return None,
+        };
+        self.map.insert(
+            item.id,
+            CacheEntry {
+                fingerprint,
+                preview: preview.clone(),
+            },
+        );
+        self.touch(item.id);
         preview
     }
+}
+
+fn truncated_summary(text: &str) -> String {
+    if text.chars().count() <= CARD_SUMMARY_MAX_CHARS {
+        return text.to_owned();
+    }
+    let mut summary: String = text.chars().take(CARD_SUMMARY_MAX_CHARS - 1).collect();
+    summary.push('…');
+    summary
 }
 
 /// 识别文本的显示类型。所有失败都返回 `None`，调用方继续按普通文本处理。
@@ -145,7 +214,8 @@ pub(super) fn classify(text: &str) -> Option<SmartPreview> {
                             original: text.into(),
                         },
                         // 卡片保留完整地址，路径、参数和片段由卡片的两行布局截断。
-                        summary: text.into(),
+                        // 预览区使用 `original`；卡片摘要截断后避免每帧排版超长字符串。
+                        summary: truncated_summary(text),
                     });
                 }
             }
@@ -382,6 +452,21 @@ mod tests {
     }
 
     #[test]
+    fn long_url_cards_truncate_summary_but_keep_preview_original() {
+        let text = format!(
+            "https://example.com/{}",
+            "a".repeat(CARD_SUMMARY_MAX_CHARS * 2)
+        );
+        let preview = classify(&text).unwrap();
+        assert_eq!(preview.card_text().chars().count(), CARD_SUMMARY_MAX_CHARS);
+        assert!(preview.card_text().ends_with('…'));
+        let SmartKind::Url { original, .. } = preview.kind else {
+            panic!()
+        };
+        assert_eq!(original, text);
+    }
+
+    #[test]
     fn cache_shares_results_caches_misses_and_preserves_rich_text() {
         use devtools_clipboard::{uti, Capture, ItemQuery, Representation, Snapshot, SourceApp};
         let dir = tempfile::tempdir().unwrap();
@@ -429,12 +514,35 @@ mod tests {
         assert!(cache.map.contains_key(&plain.id));
         cache.forget(json.id);
         assert!(!cache.map.contains_key(&json.id));
-        for id in 1..=MAX_ENTRIES as i64 + 1 {
-            cache.map.insert(-id, None);
+
+        // id 相同但条目已变（行被清空/清理后复用）：指纹不匹配时重新解析。
+        let mut reused = json.clone();
+        reused.created_at_ms += 1;
+        let changed = cache.get(&store, &reused).unwrap();
+        assert!(!Arc::ptr_eq(&a, &changed));
+        let again = cache.get(&store, &reused).unwrap();
+        assert!(Arc::ptr_eq(&changed, &again));
+
+        // 超过上限只淘汰最久未使用的条目，不清空整张缓存。
+        cache.clear();
+        for id in 1..=MAX_ENTRIES as i64 {
+            cache.map.insert(
+                -id,
+                CacheEntry {
+                    fingerprint: Fingerprint::of(json),
+                    preview: None,
+                },
+            );
+            cache.order.push_back(-id);
         }
-        cache.get(&store, json);
-        assert_eq!(cache.map.len(), 1);
+        let _ = cache.get(&store, &reused);
+        assert_eq!(cache.map.len(), MAX_ENTRIES);
+        assert!(!cache.map.contains_key(&-1));
+        assert!(cache.map.contains_key(&reused.id));
+        cache.forget(reused.id);
+        assert!(!cache.map.contains_key(&reused.id));
         cache.clear();
         assert!(cache.map.is_empty());
+        assert!(cache.order.is_empty());
     }
 }

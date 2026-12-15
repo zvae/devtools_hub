@@ -499,6 +499,17 @@ fn resize(window: &NSWindow, size: [f32; 2]) -> bool {
     true
 }
 
+/// 同步设置窗口的最小内容尺寸（逻辑像素）。
+///
+/// egui 的 `MinInnerSize` 命令要到帧末才应用，而 macOS 的 `setContentSize` 会按当前
+/// `contentMinSize` 钳制尺寸；需要缩小窗口时必须先调用这里，再 [`set_size`]。
+pub fn set_min_size(size: [f32; 2]) -> bool {
+    with_panel(|_, window| {
+        window.setContentMinSize(NSSize::new(f64::from(size[0]), f64::from(size[1])));
+    })
+    .is_some()
+}
+
 /// 只调整已显示面板的大小，不重新定位、显示或抢焦点。
 pub fn set_size(size: [f32; 2]) -> bool {
     with_panel(|_, window| {

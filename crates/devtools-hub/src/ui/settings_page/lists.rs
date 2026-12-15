@@ -205,6 +205,9 @@ impl HubApp {
                     if ui.add(confirm).clicked() {
                         match self.store.clear_history() {
                             Ok(removed) => {
+                                // 清空历史后 SQLite 可能复用条目 id，依赖 id 的缓存必须一起失效。
+                                self.smart.clear();
+                                self.code.clear();
                                 self.settings_view.message =
                                     Some(format!("已删除 {removed} 条记录"))
                             }

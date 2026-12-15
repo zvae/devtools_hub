@@ -304,6 +304,12 @@ unsafe fn resize(hwnd: HWND, size: [f32; 2]) -> bool {
     true
 }
 
+/// Windows 的 `SetWindowPos` 不受最小尺寸限制，最小尺寸由 egui 的
+/// `MinInnerSize` 视口命令交给 winit 处理；无需同步设置。
+pub fn set_min_size(_size: [f32; 2]) -> bool {
+    false
+}
+
 /// 只调整已显示面板的大小，不重新定位、显示或抢焦点。
 pub fn set_size(size: [f32; 2]) -> bool {
     let hwnd = window();

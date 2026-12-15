@@ -139,17 +139,31 @@ impl HubApp {
                 self.select_settings_category(Category::About);
             }
         }
-        let inner = Rect::from_min_max(
-            egui::pos2(ui.max_rect().left(), window.top() + top + 8.0),
-            ui.max_rect().max,
-        );
+        let classic = self.settings.settings_layout == SettingsLayout::Classic;
+        // 经典长页和面板列表一样让内容从窗口顶部开始、滚到标题栏后面；分类视图的
+        // 标题是固定区域，内容只从标题栏下方开始，避免把已裁剪的滚动内容采样进去。
+        let inner = if classic {
+            ui.max_rect()
+        } else {
+            Rect::from_min_max(
+                egui::pos2(ui.max_rect().left(), window.top() + top + 8.0),
+                ui.max_rect().max,
+            )
+        };
         let mut source = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
             ui.set_clip_rect(ui.clip_rect().intersect(inner));
             let layer = ui.layer_id();
             let start = glass::Source::shape_count(ui.ctx(), layer);
-            if self.settings.settings_layout == SettingsLayout::Classic {
-                self.classic_settings_ui(ui, &palette, &mut settings, &reveal, &mut open_url);
+            if classic {
+                self.classic_settings_ui(
+                    ui,
+                    &palette,
+                    &mut settings,
+                    &reveal,
+                    &mut open_url,
+                    window.top() + top,
+                );
             } else {
                 egui::Panel::left("settings-navigation")
                     .exact_size(164.0)
@@ -269,9 +283,7 @@ impl HubApp {
             self.settings_view.message = None;
         }
         // 分类视图的标题是固定区域，不能把已裁剪的滚动内容重新采样到它后面。
-        let header_source = (self.settings.settings_layout == SettingsLayout::Classic)
-            .then_some(source.as_ref())
-            .flatten();
+        let header_source = classic.then_some(source.as_ref()).flatten();
         if let Some(liquid) = &self.liquid {
             liquid.capture(ui.ctx(), header_source, window, palette.background);
         }
@@ -283,19 +295,72 @@ impl HubApp {
         }
 
         if settings != self.settings {
-            let changed: Vec<HotkeyAction> = HotkeyAction::ALL
+            let old = std::mem::replace(&mut self.settings, settings);
+            let changed_hosts: Vec<(HotkeyAction, String)> = HotkeyAction::ALL
                 .into_iter()
-                .filter(|action| settings.hotkey(*action) != self.settings.hotkey(*action))
+                .filter(|action| self.settings.hotkey(*action) != old.hotkey(*action))
+                .map(|action| (action, old.hotkey(action).to_owned()))
                 .collect();
-            if settings.theme_mode != self.settings.theme_mode {
-                self.ctx.set_theme(settings.theme_mode.preference());
+            let changed_tools: Vec<(&'static str, Option<String>)> =
+                devtools_tools::registrations()
+                    .iter()
+                    .filter_map(|tool| {
+                        let old_spec = effective_tool_hotkey(&old, tool.id, tool.default_hotkey);
+                        let new_spec =
+                            effective_tool_hotkey(&self.settings, tool.id, tool.default_hotkey);
+                        (old_spec != new_spec).then(|| {
+                            (
+                                tool.id,
+                                old.modules
+                                    .get(tool.id)
+                                    .and_then(|config| config.hotkey.clone()),
+                            )
+                        })
+                    })
+                    .collect();
+            if self.settings.theme_mode != old.theme_mode {
+                self.ctx.set_theme(self.settings.theme_mode.preference());
                 self.ctx.request_repaint();
             }
-            self.settings = settings;
-            for action in changed {
+            // 快捷键注册失败（与其他功能冲突或被系统占用）时回滚到旧值并恢复旧注册，
+            // 避免录制期间被注销的旧快捷键丢失；错误提示在持久化之后补回。
+            let mut failed_hosts = Vec::new();
+            for (action, old_spec) in changed_hosts {
                 self.apply_hotkey(action);
+                let Some(error) = self.hotkey_errors[action.index()].clone() else {
+                    continue;
+                };
+                if self.settings.hotkey(action) == old_spec {
+                    continue;
+                }
+                *self.settings.hotkey_mut(action) = old_spec;
+                self.apply_hotkey(action);
+                failed_hosts.push((action, error));
             }
             self.persist_settings();
+            let mut failed_tools = Vec::new();
+            for (id, old_hotkey) in changed_tools {
+                let Some(error) = self.tool_hotkey_errors.get(id).cloned() else {
+                    continue;
+                };
+                let Some(config) = self.settings.modules.get_mut(id) else {
+                    continue;
+                };
+                if config.hotkey == old_hotkey {
+                    continue;
+                }
+                config.hotkey = old_hotkey;
+                failed_tools.push((id, error));
+            }
+            if !failed_tools.is_empty() {
+                self.persist_settings();
+            }
+            for (action, error) in failed_hosts {
+                self.hotkey_errors[action.index()] = Some(error);
+            }
+            for (id, error) in failed_tools {
+                self.tool_hotkey_errors.insert(id, error);
+            }
             self.sync_middle_click();
         }
         if self.page == Page::Settings {
@@ -605,5 +670,14 @@ impl HubApp {
             }
             None => Some("全局快捷键服务不可用".into()),
         };
+    }
+}
+
+/// 工具当前实际生效的快捷键（禁用时为无快捷键，未配置时使用工具默认值）。
+fn effective_tool_hotkey(settings: &crate::settings::Settings, id: &str, default: &str) -> String {
+    match settings.modules.get(id) {
+        Some(config) if !config.enabled => String::new(),
+        Some(config) => config.hotkey.as_deref().unwrap_or(default).to_owned(),
+        None => default.to_owned(),
     }
 }

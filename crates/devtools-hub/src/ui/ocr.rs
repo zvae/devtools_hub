@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 use std::time::{Duration, Instant};
 
@@ -55,6 +55,8 @@ const ZOOM_BAR_MARGIN: f32 = 10.0;
 pub struct OcrView {
     job: Option<Job>,
     generation: Arc<AtomicU64>,
+    /// 同一个页面同时只允许一个 worker 读图与识别，避免旧任务尚未退出时叠加内存。
+    gate: Arc<Mutex<()>>,
     #[cfg(test)]
     test_recognizer: Option<fn(&RgbaImage) -> Result<Vec<Line>>>,
     /// 固定窗口：失去焦点时不自动隐藏。
@@ -70,6 +72,7 @@ impl Default for OcrView {
         Self {
             job: None,
             generation: Arc::new(AtomicU64::new(0)),
+            gate: Arc::new(Mutex::new(())),
             #[cfg(test)]
             test_recognizer: None,
             pinned: false,
@@ -264,7 +267,11 @@ impl OcrView {
             reveal: false,
         });
         let worker_shared = shared.clone();
+        let gate = self.gate.clone();
         let worker = std::thread::Builder::new().name("ocr".into()).spawn(move || {
+            // 串行化同一页面的任务：旧识别无法中断时，新任务等它退出后再开始，
+            // 期间只保留线程等待，不会同时解码多张大图。
+            let _guard = gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let current = || generation.load(Ordering::Relaxed) == ticket.generation
                 && !worker_shared.shutdown.requested();
             if !current() { return; }
@@ -359,8 +366,9 @@ impl OcrView {
     }
 }
 
-const MAX_OCR_PIXELS: u64 = 64_000_000;
-const MAX_OCR_DIMENSION: u32 = 32_768;
+/// OCR 允许的最大像素数与最长边；限制解码内存与系统识别耗时。
+const MAX_OCR_PIXELS: u64 = 24_000_000;
+const MAX_OCR_DIMENSION: u32 = 16_384;
 
 fn check_image_size(width: u32, height: u32) -> Result<()> {
     if width == 0
@@ -370,7 +378,8 @@ fn check_image_size(width: u32, height: u32) -> Result<()> {
         || u64::from(width) * u64::from(height) > MAX_OCR_PIXELS
     {
         return Err(anyhow!(
-            "图片尺寸超出文字识别上限（最长边 32768 像素、总计 6400 万像素）"
+            "图片尺寸超出文字识别上限（最长边 {MAX_OCR_DIMENSION} 像素、总计 {} 万像素）",
+            MAX_OCR_PIXELS / 10_000
         ));
     }
     Ok(())
@@ -1524,7 +1533,8 @@ mod tests {
         for (width, height) in [(0, 1), (1, MAX_OCR_DIMENSION + 1), (9000, 9000)] {
             assert!(check_image_size(width, height).is_err());
         }
-        assert!(check_image_size(8000, 8000).is_ok());
+        assert!(check_image_size(6000, 4000).is_ok());
+        assert!(check_image_size(8000, 8000).is_err());
         let dir = tempfile::tempdir().unwrap();
         Store::open(dir.path()).unwrap();
         assert!(load_item(-1, dir.path()).is_err());
@@ -1576,5 +1586,47 @@ mod tests {
         app.ocr.set_loading(None);
         app.set_page(super::super::Page::Panel);
         assert!(app.ocr.job.is_none());
+    }
+
+    #[test]
+    fn ocr_tasks_on_the_same_view_are_serialized() {
+        let shared = Shared::new(&crate::settings::Settings::default());
+        let (first_started, wait_first) = mpsc::channel();
+        let (release, wait_release) = mpsc::channel();
+        let (second_started, wait_second) = mpsc::channel();
+        let mut view = OcrView::default();
+        view.start_task(
+            None,
+            Some(1),
+            shared.clone(),
+            move || {
+                first_started.send(()).unwrap();
+                wait_release.recv_timeout(Duration::from_secs(3)).unwrap();
+                Ok(Arc::new(RgbaImage::new(2, 2)))
+            },
+            |_| Ok(vec![]),
+        );
+        wait_first.recv_timeout(Duration::from_secs(3)).unwrap();
+        view.start_task(
+            None,
+            Some(2),
+            shared.clone(),
+            move || {
+                second_started.send(()).unwrap();
+                Ok(Arc::new(RgbaImage::new(2, 2)))
+            },
+            |_| Ok(vec![line("second", 0.0, 0.0, 2.0, 1.0)]),
+        );
+        // 旧任务还在执行时，新任务必须等它释放闸门后才能开始读图和识别。
+        assert!(wait_second
+            .recv_timeout(Duration::from_millis(100))
+            .is_err());
+        release.send(()).unwrap();
+        wait_second.recv_timeout(Duration::from_secs(3)).unwrap();
+        wait_for(&mut view, |v| v.text() == Some("second"));
+        assert!(shared
+            .shutdown
+            .join_until(Instant::now() + Duration::from_secs(3))
+            .is_empty());
     }
 }

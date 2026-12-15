@@ -399,14 +399,14 @@ impl HubApp {
                 AppEvent::TogglePanel => controller::toggle_panel(&self.shared),
                 AppEvent::PanelShown => self.on_shown(Page::Panel),
                 AppEvent::OpenSettings => {
-                    self.on_shown(Page::Settings);
+                    self.on_shown_saving_previous_size(Page::Settings);
                     native_panel::show(
                         Anchor::Placement(self.settings.placement),
                         self.settings.settings_window_size(),
                     );
                 }
                 AppEvent::OpenTranslateSettings => {
-                    self.on_shown(Page::Settings);
+                    self.on_shown_saving_previous_size(Page::Settings);
                     self.settings_view.reveal_translate = true;
                     native_panel::show(
                         Anchor::Placement(self.settings.placement),
@@ -463,11 +463,23 @@ impl HubApp {
     }
 
     /// 窗口被唤起（快捷键、托盘、菜单）后切到指定页面并重置面板状态。
+    ///
+    /// 原生窗口已由调用方调整过尺寸，不再把新尺寸记到上一页面。
     fn on_shown(&mut self, page: Page) {
+        self.on_shown_inner(page, false);
+    }
+
+    /// 由本应用主动切换页面并调整窗口尺寸：先保存上一页面的实际尺寸。
+    fn on_shown_saving_previous_size(&mut self, page: Page) {
+        self.on_shown_inner(page, true);
+    }
+
+    fn on_shown_inner(&mut self, page: Page, save_size: bool) {
         // 已经被主动显示，就不要再执行启动时的隐藏。
         self.startup_hide_pending = false;
         self.cancel_hotkey_recording();
-        self.set_page_after_resize(page);
+        // 随后的 native_panel::show 会按目标页面尺寸调整并定位窗口，这里只保留尺寸。
+        self.switch_page(page, save_size, false);
         self.accessibility_ok = keyboard::accessibility_trusted(false);
         self.panel.reset_for_show();
         if page == Page::Settings {
@@ -479,19 +491,18 @@ impl HubApp {
     ///
     /// 离开搜索页时完成尺寸保存、空格行为复位与最小尺寸恢复；进入时聚焦输入框。
     fn set_page(&mut self, to: Page) {
-        self.switch_page(to, true);
+        self.switch_page(to, true, true);
     }
 
-    /// 托盘/全局快捷键已调整原生尺寸时，不把新尺寸写到上一页面。
-    fn set_page_after_resize(&mut self, to: Page) {
-        self.switch_page(to, false);
-    }
-
-    fn switch_page(&mut self, to: Page, save_size: bool) {
+    /// 页面由外部事件唤起，窗口尺寸由调用方处理，不在这里再次调整。
+    fn switch_page(&mut self, to: Page, save_size: bool, resize: bool) {
         let from = self.page;
         if from == to {
             self.apply_min_size();
             return;
+        }
+        if save_size && matches!(from, Page::Tool(_)) {
+            self.remember_tool_size();
         }
         if (from == Page::Settings || to == Page::Settings)
             && save_size
@@ -522,10 +533,12 @@ impl HubApp {
             }
         }
         self.apply_min_size();
-        if to == Page::Settings {
-            self.resize_window(self.settings.settings_window_size());
-        } else if from == Page::Settings && to == Page::Panel {
-            self.resize_window(self.settings.panel_size());
+        if resize {
+            if to == Page::Settings {
+                self.resize_window(self.settings.settings_window_size());
+            } else if from == Page::Settings && to == Page::Panel {
+                self.resize_window(self.settings.panel_size());
+            }
         }
     }
 
@@ -553,6 +566,9 @@ impl HubApp {
         } else {
             egui::vec2(240.0, 120.0)
         };
+        // 先同步更新平台侧的最小尺寸，再发 egui 命令：macOS 的 setContentSize 会按
+        // 当前 contentMinSize 钳制，若等帧末才应用，紧随其后的 resize 会被旧最小值挡住。
+        native_panel::set_min_size([min.x, min.y]);
         self.ctx
             .send_viewport_cmd(egui::ViewportCommand::MinInnerSize(min));
     }

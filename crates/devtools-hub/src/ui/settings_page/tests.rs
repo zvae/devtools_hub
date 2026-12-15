@@ -444,3 +444,42 @@ fn tool_details_use_the_recorder_in_both_settings_layouts() {
         );
     }
 }
+
+#[test]
+fn failed_host_hotkey_change_rolls_back_and_keeps_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut harness = harness(dir.path());
+    select(&mut harness, Category::Shortcuts);
+    let old = harness
+        .state()
+        .settings
+        .hotkey(HotkeyAction::Panel)
+        .to_owned();
+    harness.get_all_by_label("录制").next().unwrap().click();
+    harness.run_steps(2);
+    let modifiers = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+    harness.key_press_modifiers(modifiers, egui::Key::J);
+    harness.run_steps(3);
+    assert_eq!(harness.state().settings.hotkey(HotkeyAction::Panel), old);
+    assert_eq!(
+        Settings::load(dir.path())
+            .unwrap()
+            .hotkey(HotkeyAction::Panel),
+        old
+    );
+    assert!(harness.state().hotkey_errors[HotkeyAction::Panel.index()].is_some());
+}
+
+#[test]
+fn open_settings_event_saves_previous_page_size_before_switching() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path());
+    app.page = Page::Panel;
+    at_size(&mut app, [500.0, 600.0], |app| {
+        app.shared.post(crate::shared::AppEvent::OpenSettings);
+        app.handle_events();
+    });
+    assert_eq!(app.page, Page::Settings);
+    assert_eq!(app.settings.window_size, [500.0, 600.0]);
+    assert_eq!(app.settings.settings_size, [820.0, 640.0]);
+}

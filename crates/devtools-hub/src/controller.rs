@@ -76,17 +76,14 @@ pub fn show_panel(shared: &Shared, open_settings: bool) {
         });
         return;
     }
-    let size = if open_settings {
-        shared.settings_size()
-    } else {
-        shared.panel_size()
-    };
-    panel::show(Anchor::Placement(shared.placement()), size);
-    shared.post(if open_settings {
-        AppEvent::OpenSettings
-    } else {
-        AppEvent::PanelShown
-    });
+    // 打开设置时由 UI 事件先记录当前页尺寸，再按设置页尺寸显示一次；
+    // 不在这里提前 resize，避免当前页（如 OCR / 工具）的实际尺寸丢失或重复 show。
+    if open_settings {
+        shared.post(AppEvent::OpenSettings);
+        return;
+    }
+    panel::show(Anchor::Placement(shared.placement()), shared.panel_size());
+    shared.post(AppEvent::PanelShown);
 }
 
 /// 点击托盘 / 菜单栏图标：面板显示中则隐藏，否则在图标旁弹出。

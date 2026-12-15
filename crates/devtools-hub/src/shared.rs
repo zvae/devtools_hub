@@ -195,6 +195,7 @@ impl Shared {
         *self.panel_size.lock().unwrap()
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn settings_size(&self) -> [f32; 2] {
         *self.settings_size.lock().unwrap()
     }

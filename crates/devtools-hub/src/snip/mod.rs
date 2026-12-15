@@ -444,7 +444,10 @@ fn decode_snapshot_image(snapshot: &Snapshot, bounds: Option<(u32, u64)>) -> Res
         };
         let reader = || ImageReader::new(Cursor::new(data)).with_guessed_format();
         if let Some((max_dimension, max_pixels)) = bounds {
-            let Ok((width, height)) = reader()?.into_dimensions() else {
+            let Ok(probe) = reader() else {
+                continue;
+            };
+            let Ok((width, height)) = probe.into_dimensions() else {
                 continue;
             };
             if width == 0
@@ -456,7 +459,9 @@ fn decode_snapshot_image(snapshot: &Snapshot, bounds: Option<(u32, u64)>) -> Res
                 anyhow::bail!("图片尺寸超出文字识别上限（最长边 {max_dimension} 像素、总计 {max_pixels} 像素）");
             }
         }
-        let mut decoder = reader()?;
+        let Ok(mut decoder) = reader() else {
+            continue;
+        };
         if let Some((max_dimension, max_pixels)) = bounds {
             let mut limits = image::Limits::default();
             limits.max_image_width = Some(max_dimension);
