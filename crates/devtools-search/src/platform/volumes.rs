@@ -57,7 +57,9 @@ impl VolumeSource for StdVolumes {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            std::fs::metadata(path).ok().map(|m| VolumeId(format!("unix-dev:{}", m.dev())))
+            std::fs::metadata(path)
+                .ok()
+                .map(|m| VolumeId(format!("unix-dev:{}", m.dev())))
         }
         #[cfg(windows)]
         {
@@ -85,7 +87,10 @@ fn mount_id(mount_point: &Path) -> VolumeMount {
 #[cfg(unix)]
 fn is_mount_point(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
-    match (std::fs::metadata(path), path.parent().map(std::fs::metadata)) {
+    match (
+        std::fs::metadata(path),
+        path.parent().map(std::fs::metadata),
+    ) {
         (Ok(own), Some(Ok(parent))) => own.dev() != parent.dev(),
         _ => false,
     }
@@ -117,7 +122,9 @@ mod tests {
         assert!(!mounts.is_empty(), "至少应枚举出一个卷");
         // 枚举出的挂载点再问一次身份，必须与枚举时一致。
         for mount in &mounts {
-            let again = StdVolumes.volume_id_of(&mount.mount_point).expect("已枚举的卷必须可再识别");
+            let again = StdVolumes
+                .volume_id_of(&mount.mount_point)
+                .expect("已枚举的卷必须可再识别");
             assert_eq!(again, mount.volume_id);
         }
     }
@@ -144,7 +151,9 @@ mod tests {
     #[test]
     fn drive_roots_are_in_current_mounts() {
         let mounts = StdVolumes.current_mounts();
-        assert!(mounts.iter().all(|m| m.volume_id.0.starts_with("win-drive:")));
+        assert!(mounts
+            .iter()
+            .all(|m| m.volume_id.0.starts_with("win-drive:")));
         // 当前工作目录所在盘必须在枚举结果里。
         let cwd = std::env::current_dir().expect("有工作目录");
         let cwd_id = StdVolumes.volume_id_of(&cwd).expect("工作目录所在卷可识别");

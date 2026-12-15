@@ -170,7 +170,8 @@ pub fn file_icon_rgba(path: &Path, size: u32) -> Option<(u32, u32, Vec<u8>)> {
         return Some((width, height, rgba));
     }
     let image = image::RgbaImage::from_raw(width, height, rgba)?;
-    let resized = image::imageops::resize(&image, size, size, image::imageops::FilterType::Lanczos3);
+    let resized =
+        image::imageops::resize(&image, size, size, image::imageops::FilterType::Lanczos3);
     Some((size, size, resized.into_raw()))
 }
 

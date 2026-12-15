@@ -142,6 +142,17 @@ pub struct TabSetting {
     pub visible: bool,
 }
 
+/// 剪贴板面板的布局模式。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PanelMode {
+    /// 当前的单栏历史列表。
+    #[default]
+    Compact,
+    /// 左侧历史列表、右侧常驻预览。
+    Split,
+}
+
 /// 保存在数据目录 `settings.json` 中的全部设置。缺少的字段用默认值，旧版本的设置文件也能读。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -166,8 +177,12 @@ pub struct Settings {
     pub move_to_top_after_paste: bool,
     pub placement: Placement,
     pub hide_on_blur: bool,
-    /// 面板大小（逻辑像素），PasteNow 的默认大小约为 360×787。
+    /// 紧凑布局的面板大小（逻辑像素）。
     pub window_size: [f32; 2],
+    /// 当前面板布局。
+    pub panel_mode: PanelMode,
+    /// 双栏布局的面板大小（逻辑像素）。
+    pub split_window_size: [f32; 2],
     /// 在其他应用中按下鼠标中键时弹出快捷面板（对应 uTools 的“鼠标按键弹出：按下鼠标中键”）。
     pub middle_click: bool,
     /// 提取文字窗口大小（逻辑像素）。
@@ -212,6 +227,8 @@ impl Default for Settings {
             placement: Placement::default(),
             hide_on_blur: true,
             window_size: [380.0, 640.0],
+            panel_mode: PanelMode::Compact,
+            split_window_size: [760.0, 640.0],
             middle_click: true,
             ocr_size: [860.0, 560.0],
             panel_transparency: 60,
@@ -231,6 +248,27 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// 当前布局对应的面板大小。
+    pub fn panel_size(&self) -> [f32; 2] {
+        self.panel_size_for(self.panel_mode)
+    }
+
+    /// 返回指定布局保存的面板大小。
+    pub fn panel_size_for(&self, mode: PanelMode) -> [f32; 2] {
+        match mode {
+            PanelMode::Compact => self.window_size,
+            PanelMode::Split => self.split_window_size,
+        }
+    }
+
+    /// 保存指定布局的面板大小。
+    pub fn set_panel_size(&mut self, mode: PanelMode, size: [f32; 2]) {
+        match mode {
+            PanelMode::Compact => self.window_size = size,
+            PanelMode::Split => self.split_window_size = size,
+        }
+    }
+
     /// 旧版 JSON 字段只作为迁移输入，不覆盖已有工具命名空间。
     pub fn migrate_tools(&mut self) {
         // 只搬运旧配置数据，不依赖工具私有类型；默认值与校验留在工具中。
@@ -366,6 +404,33 @@ mod tests {
         settings.migrate_tools();
         settings.save(dir.path()).unwrap();
         assert_eq!(Settings::load(dir.path()).unwrap(), settings);
+    }
+
+    #[test]
+    fn panel_modes_keep_independent_sizes() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.panel_mode, PanelMode::Compact);
+        assert_eq!(settings.panel_size(), [380.0, 640.0]);
+        settings.set_panel_size(PanelMode::Compact, [400.0, 600.0]);
+        settings.set_panel_size(PanelMode::Split, [800.0, 600.0]);
+        settings.panel_mode = PanelMode::Split;
+        assert_eq!(settings.panel_size(), [800.0, 600.0]);
+        assert_eq!(settings.panel_size_for(PanelMode::Compact), [400.0, 600.0]);
+
+        let encoded = serde_json::to_string(&settings).unwrap();
+        let decoded: Settings = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, settings);
+    }
+
+    #[test]
+    fn old_settings_default_to_compact_layout() {
+        let settings: Settings = serde_json::from_value(serde_json::json!({
+            "window_size": [420.0, 620.0]
+        }))
+        .unwrap();
+        assert_eq!(settings.panel_mode, PanelMode::Compact);
+        assert_eq!(settings.panel_size(), [420.0, 620.0]);
+        assert_eq!(settings.split_window_size, [760.0, 640.0]);
     }
 
     #[test]

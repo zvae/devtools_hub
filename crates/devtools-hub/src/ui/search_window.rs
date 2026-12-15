@@ -55,9 +55,8 @@ pub fn builder(mode: SearchWindowMode, size: [f32; 2], position: Pos2) -> Viewpo
 /// 让窗口出现在鼠标所在屏幕的中央（搜索页像普通文档窗口一样打开）。
 pub fn centered_position(size: [f32; 2], monitor: Option<Rect>) -> Pos2 {
     let size = Vec2::new(size[0], size[1]);
-    let monitor = monitor.unwrap_or_else(|| {
-        Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0))
-    });
+    let monitor =
+        monitor.unwrap_or_else(|| Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0)));
     Pos2::new(
         (monitor.min.x + (monitor.width() - size.x) * 0.5).max(monitor.min.x),
         (monitor.min.y + (monitor.height() - size.y) * 0.5).max(monitor.min.y),

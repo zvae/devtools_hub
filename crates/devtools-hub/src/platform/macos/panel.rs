@@ -499,6 +499,14 @@ fn resize(window: &NSWindow, size: [f32; 2]) -> bool {
     true
 }
 
+/// 只调整已显示面板的大小，不重新定位、显示或抢焦点。
+pub fn set_size(size: [f32; 2]) -> bool {
+    with_panel(|_, window| {
+        resize(window, size);
+    })
+    .is_some()
+}
+
 /// 隐藏面板；`restore_focus` 为 true 时确保弹出面板之前的前台应用拿回键盘焦点。
 pub fn hide(restore_focus: bool) {
     DRAG_OFFSET.with(|offset| offset.borrow_mut().take());

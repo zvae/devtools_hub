@@ -32,11 +32,7 @@ pub fn show(ui: &mut Ui, view: &mut ViewState, service: &Service) -> HeaderActio
 
     // 顶栏留白可以拖动窗口（§4.2：宿主平台层负责真正的拖动）。
     // 先于栏里的控件注册：后面添加的搜索框、按钮会盖住自己那块，只有空白处落在这里。
-    let drag = ui.interact(
-        rect,
-        ui.id().with("search-drag"),
-        Sense::click_and_drag(),
-    );
+    let drag = ui.interact(rect, ui.id().with("search-drag"), Sense::click_and_drag());
     action.drag = drag.drag_started();
 
     let row = Rect::from_min_size(
@@ -72,7 +68,13 @@ pub fn show(ui: &mut Ui, view: &mut ViewState, service: &Service) -> HeaderActio
         .unwrap_or(0.0);
 
     // 搜索卡片：占剩余宽度（右侧留出范围胶囊与设置按钮）。
-    let reserved = 26.0 + 8.0 + if chip_width > 0.0 { chip_width + 8.0 } else { 0.0 };
+    let reserved = 26.0
+        + 8.0
+        + if chip_width > 0.0 {
+            chip_width + 8.0
+        } else {
+            0.0
+        };
     let card_width = (row.width() - reserved).max(220.0);
     let (card_rect, _) = bar.allocate_exact_size(Vec2::new(card_width, 34.0), Sense::hover());
     let focused = ui.memory(|m| m.has_focus(ui.id().with("search-field")));
@@ -236,9 +238,11 @@ pub fn show(ui: &mut Ui, view: &mut ViewState, service: &Service) -> HeaderActio
             Icon::Folder,
             palette.accent,
         );
-        let galley =
-            ui.painter()
-                .layout_no_wrap(label, FontId::proportional(theme::TEXT_HINT), palette.text);
+        let galley = ui.painter().layout_no_wrap(
+            label,
+            FontId::proportional(theme::TEXT_HINT),
+            palette.text,
+        );
         let clipped = ui.painter().with_clip_rect(Rect::from_min_max(
             egui::pos2(chip.left() + 23.0, chip.top()),
             egui::pos2(chip.right() - 20.0, chip.bottom()),

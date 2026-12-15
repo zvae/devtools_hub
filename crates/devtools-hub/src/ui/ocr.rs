@@ -10,11 +10,16 @@
 //! 复制的内容照常记进剪贴板历史。
 
 use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, TryRecvError};
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{anyhow, Context, Result};
+use devtools_clipboard::Store;
 use egui::text::{CCursor, LayoutJob, TextFormat};
 use egui::{
     pos2, vec2, Align, Align2, Color32, CursorIcon, Event, FontId, Frame, Key, Layout, Margin,
@@ -49,6 +54,9 @@ const ZOOM_BAR_MARGIN: f32 = 10.0;
 /// 提取文字页面的状态：最近一次识别的图片和结果（窗口收起后保留）。
 pub struct OcrView {
     job: Option<Job>,
+    generation: Arc<AtomicU64>,
+    #[cfg(test)]
+    test_recognizer: Option<fn(&RgbaImage) -> Result<Vec<Line>>>,
     /// 固定窗口：失去焦点时不自动隐藏。
     pub pinned: bool,
     /// 图片栏占内容宽度的比例（拖动分隔条后更新；窗口大小变了按它重新分栏）。
@@ -61,6 +69,9 @@ impl Default for OcrView {
     fn default() -> Self {
         Self {
             job: None,
+            generation: Arc::new(AtomicU64::new(0)),
+            #[cfg(test)]
+            test_recognizer: None,
             pinned: false,
             split: 0.5,
             width: 0.0,
@@ -70,6 +81,9 @@ impl Default for OcrView {
 
 /// 一次识别。
 struct Job {
+    ticket: Ticket,
+    receiver: Option<mpsc::Receiver<Reply>>,
+    image_ready: bool,
     image: Arc<RgbaImage>,
     texture: Option<TextureHandle>,
     state: State,
@@ -120,14 +134,9 @@ impl Selection {
 }
 
 enum State {
-    Running {
-        receiver: mpsc::Receiver<Result<Vec<Line>>>,
-        started: Instant,
-    },
-    Done {
-        lines: Vec<Line>,
-        elapsed: Duration,
-    },
+    Loading { started: Instant },
+    Running { started: Instant },
+    Done { lines: Vec<Line>, elapsed: Duration },
     Failed(String),
 }
 
@@ -136,7 +145,7 @@ impl Job {
     fn lines(&self) -> &[Line] {
         match &self.state {
             State::Done { lines, .. } => lines,
-            State::Running { .. } | State::Failed(_) => &[],
+            State::Loading { .. } | State::Running { .. } | State::Failed(_) => &[],
         }
     }
 
@@ -160,39 +169,91 @@ fn trimmed_offset(text: &str, chars: usize) -> usize {
     bytes.saturating_sub(lead)
 }
 
+/// 每个任务的身份；即使某个旧 worker 晚于新任务返回，也不能覆盖新页面。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Ticket {
+    generation: u64,
+    item_id: Option<i64>,
+}
+
+struct Reply {
+    ticket: Ticket,
+    message: WorkerMessage,
+}
+
+enum WorkerMessage {
+    Loaded(Arc<RgbaImage>),
+    Finished(Result<Vec<Line>>),
+}
+
+impl Drop for OcrView {
+    fn drop(&mut self) {
+        self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 impl OcrView {
-    /// 在后台线程识别 `image`（之前没识别完的结果不再要）。完成后发 [`AppEvent::OcrDone`] 唤醒界面。
+    /// 关闭或离开 OCR 页面时让尚未完成的任务失效；已完成的结果仍可保留。
+    pub(super) fn cancel(&mut self) {
+        self.generation.fetch_add(1, Ordering::Relaxed);
+        if self.running() {
+            self.job = None;
+        }
+    }
+
     fn start(&mut self, image: Arc<RgbaImage>, shared: Arc<Shared>) {
-        let (sender, receiver) = mpsc::channel();
         let input = image.clone();
-        let worker_shared = shared.clone();
-        let worker = std::thread::Builder::new()
-            .name("ocr".into())
-            .spawn(move || {
-                let shared = worker_shared;
-                let started = Instant::now();
-                let result = platform::ocr::recognize(&input);
-                match &result {
-                    Ok(lines) => tracing::info!(
-                        "提取文字：{}×{}，{} 行，用时 {:?}",
-                        input.width(),
-                        input.height(),
-                        lines.len(),
-                        started.elapsed()
-                    ),
-                    Err(err) => tracing::warn!("提取文字失败：{err:#}"),
-                }
-                let _ = sender.send(result);
-                shared.post(AppEvent::OcrDone);
-            })
-            .expect("创建文字识别线程失败");
-        shared.shutdown.track(worker);
+        self.start_task(
+            Some(image),
+            None,
+            shared,
+            move || Ok(input),
+            platform::ocr::recognize,
+        );
+    }
+
+    /// 独立 store、原图解码和平台识别都只在 worker 上执行。
+    pub(super) fn start_item(&mut self, id: i64, data_dir: PathBuf, shared: Arc<Shared>) {
+        #[cfg(test)]
+        let recognize = self.test_recognizer.unwrap_or(platform::ocr::recognize);
+        #[cfg(not(test))]
+        let recognize = platform::ocr::recognize;
+        self.start_task(
+            None,
+            Some(id),
+            shared,
+            move || load_item(id, &data_dir),
+            recognize,
+        );
+    }
+
+    fn start_task(
+        &mut self,
+        image: Option<Arc<RgbaImage>>,
+        item_id: Option<i64>,
+        shared: Arc<Shared>,
+        load: impl FnOnce() -> Result<Arc<RgbaImage>> + Send + 'static,
+        recognize: impl FnOnce(&RgbaImage) -> Result<Vec<Line>> + Send + 'static,
+    ) {
+        self.cancel();
+        let ticket = Ticket {
+            generation: self.generation.load(Ordering::Relaxed),
+            item_id,
+        };
+        let generation = self.generation.clone();
+        let (sender, receiver) = mpsc::channel();
+        let started = Instant::now();
+        let image_ready = image.is_some();
         self.job = Some(Job {
-            image,
+            ticket,
+            receiver: Some(receiver),
+            image_ready,
+            image: image.unwrap_or_else(|| Arc::new(RgbaImage::new(1, 1))),
             texture: None,
-            state: State::Running {
-                receiver,
-                started: Instant::now(),
+            state: if image_ready {
+                State::Running { started }
+            } else {
+                State::Loading { started }
             },
             text: String::new(),
             spans: None,
@@ -202,38 +263,125 @@ impl OcrView {
             offset: Vec2::ZERO,
             reveal: false,
         });
+        let worker_shared = shared.clone();
+        let worker = std::thread::Builder::new().name("ocr".into()).spawn(move || {
+            let current = || generation.load(Ordering::Relaxed) == ticket.generation
+                && !worker_shared.shutdown.requested();
+            if !current() { return; }
+            let result = (|| {
+                let image = load()?;
+                check_image_size(image.width(), image.height())?;
+                if !current() { return Ok(Vec::new()); }
+                if sender.send(Reply { ticket, message: WorkerMessage::Loaded(image.clone()) }).is_err() {
+                    return Ok(Vec::new());
+                }
+                worker_shared.post(AppEvent::OcrDone);
+                if !current() { return Ok(Vec::new()); }
+                recognize(&image)
+            })();
+            if current() {
+                match &result {
+                    Ok(lines) => tracing::info!(?ticket, lines = lines.len(), elapsed = ?started.elapsed(), "提取文字完成"),
+                    Err(error) => tracing::warn!(?ticket, "提取文字失败：{error:#}"),
+                }
+                let _ = sender.send(Reply { ticket, message: WorkerMessage::Finished(result) });
+                worker_shared.post(AppEvent::OcrDone);
+            }
+        });
+        match worker {
+            Ok(worker) => shared.shutdown.track(worker),
+            Err(error) => {
+                if let Some(job) = &mut self.job {
+                    job.state = State::Failed(format!("无法启动文字识别：{error}"));
+                    job.receiver = None;
+                }
+            }
+        }
     }
 
-    /// 取回后台识别的结果（还没完成时什么都不做）。
     pub fn poll(&mut self) {
         let Some(job) = &mut self.job else {
             return;
         };
-        let State::Running { receiver, started } = &job.state else {
-            return;
-        };
-        let elapsed = started.elapsed();
-        job.state = match receiver.try_recv() {
-            Ok(Ok(lines)) => {
-                // 每一行落在文本里的位置（与 `lines` 同序），选中图片上的文字时据此标亮右边的文字。
-                let (text, spans) = snip::ocr::to_text_with_spans(&lines);
-                job.text = text;
-                job.spans = Some(spans);
-                job.selection = None;
-                State::Done { lines, elapsed }
+        while let Some(receiver) = &job.receiver {
+            match receiver.try_recv() {
+                Ok(reply) => {
+                    if reply.ticket != job.ticket
+                        || reply.ticket.generation != self.generation.load(Ordering::Relaxed)
+                    {
+                        continue;
+                    }
+                    let started = match job.state {
+                        State::Loading { started } | State::Running { started } => started,
+                        _ => break,
+                    };
+                    match reply.message {
+                        WorkerMessage::Loaded(image) => {
+                            job.image = image;
+                            job.image_ready = true;
+                            job.state = State::Running { started };
+                        }
+                        WorkerMessage::Finished(result) => {
+                            match result {
+                                Ok(lines) => {
+                                    let (text, spans) = snip::ocr::to_text_with_spans(&lines);
+                                    job.text = text;
+                                    job.spans = Some(spans);
+                                    job.selection = None;
+                                    job.state = State::Done {
+                                        lines,
+                                        elapsed: started.elapsed(),
+                                    };
+                                }
+                                Err(error) => job.state = State::Failed(format!("{error:#}")),
+                            }
+                            job.receiver = None;
+                        }
+                    }
+                }
+                Err(TryRecvError::Disconnected) => {
+                    job.state = State::Failed("识别意外中断".into());
+                    job.receiver = None;
+                }
+                Err(TryRecvError::Empty) => break,
             }
-            Ok(Err(err)) => State::Failed(format!("{err:#}")),
-            Err(TryRecvError::Disconnected) => State::Failed("识别意外中断".into()),
-            Err(TryRecvError::Empty) => return,
-        };
+        }
     }
 
-    /// 是否还在识别。
     fn running(&self) -> bool {
         self.job
             .as_ref()
-            .is_some_and(|job| matches!(job.state, State::Running { .. }))
+            .is_some_and(|job| matches!(job.state, State::Loading { .. } | State::Running { .. }))
     }
+
+    fn can_save(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.image_ready)
+    }
+}
+
+const MAX_OCR_PIXELS: u64 = 64_000_000;
+const MAX_OCR_DIMENSION: u32 = 32_768;
+
+fn check_image_size(width: u32, height: u32) -> Result<()> {
+    if width == 0
+        || height == 0
+        || width > MAX_OCR_DIMENSION
+        || height > MAX_OCR_DIMENSION
+        || u64::from(width) * u64::from(height) > MAX_OCR_PIXELS
+    {
+        return Err(anyhow!(
+            "图片尺寸超出文字识别上限（最长边 32768 像素、总计 6400 万像素）"
+        ));
+    }
+    Ok(())
+}
+
+fn load_item(id: i64, data_dir: &std::path::Path) -> Result<Arc<RgbaImage>> {
+    let store = Store::open(data_dir).context("打开剪贴板数据库失败")?;
+    let snapshot = store.snapshot(id).context("读取图片条目失败")?;
+    snip::image_from_snapshot_limited(&snapshot, MAX_OCR_DIMENSION, MAX_OCR_PIXELS)
+        .map(Arc::new)
+        .context("读取原图失败")
 }
 
 /// 页面上产生的操作，绘制结束后统一执行。
@@ -252,7 +400,27 @@ impl HubApp {
     pub(super) fn open_ocr(&mut self, image: Arc<RgbaImage>) {
         self.startup_hide_pending = false;
         self.cancel_hotkey_recording();
+        if self.remember_viewport_size() {
+            self.persist_settings();
+        }
         self.ocr.start(image, self.shared.clone());
+        self.set_page(super::Page::Ocr);
+        native_panel::show(
+            Anchor::Placement(Placement::ScreenCenter),
+            self.settings.ocr_size,
+        );
+        self.ctx.request_repaint();
+    }
+
+    /// 从历史图片条目开始 OCR：原图读取和系统识别都在后台线程进行。
+    pub(super) fn open_ocr_item(&mut self, id: i64) {
+        self.startup_hide_pending = false;
+        self.cancel_hotkey_recording();
+        if self.remember_viewport_size() {
+            self.persist_settings();
+        }
+        self.ocr
+            .start_item(id, self.data_dir.clone(), self.shared.clone());
         self.set_page(super::Page::Ocr);
         native_panel::show(
             Anchor::Placement(Placement::ScreenCenter),
@@ -403,14 +571,14 @@ impl HubApp {
                     ui,
                     Some(Icon::Save),
                     "保存图片",
-                    self.ocr.job.is_some(),
+                    self.ocr.can_save(),
                     palette,
                 )
-                    .on_hover_text(format!(
-                        "把左边的图片存成 PNG  {}",
-                        keys::shortcut(&[keys::COMMAND, "S"])
-                    ))
-                    .clicked()
+                .on_hover_text(format!(
+                    "把左边的图片存成 PNG  {}",
+                    keys::shortcut(&[keys::COMMAND, "S"])
+                ))
+                .clicked()
                 {
                     actions.push(OcrAction::Save);
                 }
@@ -452,6 +620,9 @@ impl HubApp {
                     self.show_toast("已复制");
                 }
                 OcrAction::Save => {
+                    if !self.ocr.can_save() {
+                        continue;
+                    }
                     let Some(image) = self.ocr.job.as_ref().map(|job| job.image.clone()) else {
                         continue;
                     };
@@ -481,9 +652,18 @@ impl HubApp {
 fn status_label(ui: &mut Ui, job: Option<&Job>, palette: &Palette) {
     let (icon, color, text) = match job.map(|job| &job.state) {
         None => (None, palette.weak, "没有要识别的图片".to_owned()),
-        Some(State::Running { .. }) => {
+        Some(state @ (State::Loading { .. } | State::Running { .. })) => {
             ui.add(egui::Spinner::new().size(14.0).color(palette.weak));
-            (None, palette.weak, "正在识别…".to_owned())
+            (
+                None,
+                palette.weak,
+                (if matches!(state, State::Loading { .. }) {
+                    "正在读取图片…"
+                } else {
+                    "正在识别文字…"
+                })
+                .to_owned(),
+            )
         }
         Some(State::Done { lines, .. }) if lines.is_empty() => (
             Some(Icon::Warning),
@@ -511,6 +691,18 @@ fn status_label(ui: &mut Ui, job: Option<&Job>, palette: &Palette) {
 /// 左边的图片：滚轮 / 右下角的按钮缩放；在文字上拖动选中其中的一部分（右边同步标亮）。
 /// 识别出的文字不画框，只有选中的部分铺一层强调色。
 fn image_view(ui: &mut Ui, job: &mut Job, palette: &Palette, actions: &mut Vec<OcrAction>) {
+    if !job.image_ready {
+        ui.centered_and_justified(|ui| {
+            let message = if matches!(job.state, State::Loading { .. }) {
+                "正在读取图片…"
+            } else {
+                "无法读取图片"
+            };
+            ui.label(RichText::new(message).color(palette.weak));
+        });
+        return;
+    }
+
     let ctx = ui.ctx().clone();
     let texture = job
         .texture
@@ -575,7 +767,7 @@ fn image_view(ui: &mut Ui, job: &mut Job, palette: &Palette, actions: &mut Vec<O
         } = job;
         let lines = match state {
             State::Done { lines, .. } => lines.as_slice(),
-            State::Running { .. } | State::Failed(_) => &[],
+            State::Loading { .. } | State::Running { .. } | State::Failed(_) => &[],
         };
         let (outer, response) =
             ui.allocate_exact_size(size.max(ui.available_size()), Sense::click_and_drag());
@@ -777,7 +969,8 @@ fn zoom_bar(ui: &mut Ui, viewport: Rect, zoom: f32, job: &mut Job, palette: &Pal
 /// 图片上选中的几行在这里标亮，改动文字后标亮消失。
 fn text_view(ui: &mut Ui, job: &mut Job, palette: &Palette) {
     let placeholder = match &job.state {
-        State::Running { .. } => Some("正在识别…"),
+        State::Loading { .. } => Some("正在读取图片…"),
+        State::Running { .. } => Some("正在识别文字…"),
         State::Done { lines, .. } if lines.is_empty() => Some("没有识别到文字"),
         State::Failed(_) => Some("识别失败"),
         State::Done { .. } => None,
@@ -893,23 +1086,40 @@ fn text_layout(
 
 #[cfg(test)]
 impl OcrView {
+    pub(super) fn set_history_recognizer(
+        &mut self,
+        recognize: fn(&RgbaImage) -> Result<Vec<Line>>,
+    ) {
+        self.test_recognizer = Some(recognize);
+    }
+
+    pub(super) fn set_loading(&mut self, error: Option<&str>) {
+        self.set_result(RgbaImage::new(1, 1), None);
+        let job = self.job.as_mut().unwrap();
+        job.image_ready = false;
+        job.state = match error {
+            Some(error) => State::Failed(error.into()),
+            None => State::Loading {
+                started: Instant::now(),
+            },
+        };
+    }
+
     /// 测试用：不经系统识别，直接给出图片和识别结果；`lines` 为空时停在“正在识别”。
     pub(super) fn set_result(&mut self, image: RgbaImage, lines: Option<Vec<Line>>) {
+        self.cancel();
+        let ticket = Ticket {
+            generation: self.generation.load(Ordering::Relaxed),
+            item_id: None,
+        };
         let (sender, receiver) = mpsc::channel();
-        match lines {
-            Some(mut lines) => {
-                // 与真实识别一样补齐每个字符的位置。
-                snip::ocr::fill_chars(&mut lines);
-                sender.send(Ok(lines)).unwrap();
-            }
-            // 发送端一直不关闭，通道里也没有结果。
-            None => std::mem::forget(sender),
-        }
         self.job = Some(Job {
+            ticket,
+            receiver: Some(receiver),
+            image_ready: true,
             image: Arc::new(image),
             texture: None,
             state: State::Running {
-                receiver,
                 started: Instant::now(),
             },
             text: String::new(),
@@ -920,6 +1130,20 @@ impl OcrView {
             offset: Vec2::ZERO,
             reveal: false,
         });
+        match lines {
+            Some(mut lines) => {
+                snip::ocr::fill_chars(&mut lines);
+                sender
+                    .send(Reply {
+                        ticket,
+                        message: WorkerMessage::Finished(Ok(lines)),
+                    })
+                    .unwrap();
+            }
+            None => {
+                self.job.as_mut().unwrap().receiver = None;
+            }
+        }
         self.poll();
     }
 
@@ -1088,5 +1312,269 @@ mod tests {
         }
         let layout = text_layout(text, None, &palette, 400.0);
         assert_eq!(layout.sections.len(), 1);
+    }
+    fn pending() -> (OcrView, mpsc::Sender<Reply>) {
+        let mut view = OcrView::default();
+        view.set_result(RgbaImage::new(1, 1), None);
+        let (sender, receiver) = mpsc::channel();
+        let job = view.job.as_mut().unwrap();
+        job.receiver = Some(receiver);
+        job.state = State::Loading {
+            started: Instant::now(),
+        };
+        job.image_ready = false;
+        job.ticket.item_id = Some(42);
+        (view, sender)
+    }
+
+    fn send(view: &OcrView, sender: &mpsc::Sender<Reply>, message: WorkerMessage) {
+        sender
+            .send(Reply {
+                ticket: view.job.as_ref().unwrap().ticket,
+                message,
+            })
+            .unwrap();
+    }
+
+    fn wait_for(view: &mut OcrView, predicate: impl Fn(&OcrView) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            view.poll();
+            if predicate(view) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "worker 未及时返回");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn history_loading_then_running_then_done() {
+        let (mut view, sender) = pending();
+        assert!(!view.can_save());
+        send(
+            &view,
+            &sender,
+            WorkerMessage::Loaded(Arc::new(RgbaImage::new(20, 10))),
+        );
+        view.poll();
+        assert!(matches!(
+            view.job.as_ref().unwrap().state,
+            State::Running { .. }
+        ));
+        assert!(view.can_save());
+        assert_eq!(view.job.as_ref().unwrap().image.dimensions(), (20, 10));
+        send(
+            &view,
+            &sender,
+            WorkerMessage::Finished(Ok(vec![line("hello", 0.0, 0.0, 10.0, 5.0)])),
+        );
+        view.poll();
+        assert_eq!(view.text(), Some("hello"));
+        assert!(matches!(
+            view.job.as_ref().unwrap().state,
+            State::Done { .. }
+        ));
+    }
+
+    #[test]
+    fn history_read_and_ocr_failures_and_disconnect_are_reported() {
+        for loaded in [false, true] {
+            let (mut view, sender) = pending();
+            if loaded {
+                send(
+                    &view,
+                    &sender,
+                    WorkerMessage::Loaded(Arc::new(RgbaImage::new(2, 2))),
+                );
+            }
+            send(
+                &view,
+                &sender,
+                WorkerMessage::Finished(Err(anyhow!("injected failure"))),
+            );
+            view.poll();
+            assert!(
+                matches!(&view.job.as_ref().unwrap().state, State::Failed(s) if s.contains("injected failure"))
+            );
+            assert_eq!(view.can_save(), loaded);
+        }
+        let (mut view, sender) = pending();
+        drop(sender);
+        view.poll();
+        assert!(
+            matches!(&view.job.as_ref().unwrap().state, State::Failed(s) if s.contains("中断"))
+        );
+    }
+
+    #[test]
+    fn history_stale_generations_and_item_ids_do_not_replace_current_result() {
+        let (mut view, sender) = pending();
+        let ticket = view.job.as_ref().unwrap().ticket;
+        for stale in [
+            Ticket {
+                generation: ticket.generation - 1,
+                ..ticket
+            },
+            Ticket {
+                item_id: Some(99),
+                ..ticket
+            },
+        ] {
+            sender
+                .send(Reply {
+                    ticket: stale,
+                    message: WorkerMessage::Finished(Ok(vec![])),
+                })
+                .unwrap();
+        }
+        view.poll();
+        assert!(matches!(
+            view.job.as_ref().unwrap().state,
+            State::Loading { .. }
+        ));
+        view.cancel();
+        assert!(view.job.is_none());
+        assert!(sender
+            .send(Reply {
+                ticket,
+                message: WorkerMessage::Finished(Ok(vec![]))
+            })
+            .is_err());
+        view.set_result(
+            RgbaImage::new(2, 2),
+            Some(vec![line("new", 0.0, 0.0, 2.0, 1.0)]),
+        );
+        view.poll();
+        assert_eq!(view.text(), Some("new"));
+    }
+
+    #[test]
+    fn history_worker_loads_and_recognizes_off_ui_thread_and_is_tracked() {
+        let shared = Shared::new(&crate::settings::Settings::default());
+        let ui_thread = std::thread::current().id();
+        let (loaded, wait_loaded) = mpsc::channel();
+        let (finish, wait_finish) = mpsc::channel();
+        let mut view = OcrView::default();
+        view.start_task(
+            None,
+            Some(7),
+            shared.clone(),
+            move || {
+                assert_ne!(std::thread::current().id(), ui_thread);
+                loaded.send(()).unwrap();
+                Ok(Arc::new(RgbaImage::new(20, 10)))
+            },
+            move |image| {
+                assert_ne!(std::thread::current().id(), ui_thread);
+                assert_eq!(image.dimensions(), (20, 10));
+                wait_finish.recv_timeout(Duration::from_secs(3)).unwrap();
+                Ok(vec![line("worker", 0.0, 0.0, 10.0, 5.0)])
+            },
+        );
+        wait_loaded.recv_timeout(Duration::from_secs(3)).unwrap();
+        wait_for(&mut view, |v| {
+            matches!(v.job.as_ref().unwrap().state, State::Running { .. })
+        });
+        finish.send(()).unwrap();
+        wait_for(&mut view, |v| !v.running());
+        assert_eq!(view.text(), Some("worker"));
+        assert!(shared
+            .shutdown
+            .join_until(Instant::now() + Duration::from_secs(3))
+            .is_empty());
+    }
+
+    #[test]
+    fn history_cancellation_skips_recognition_after_loading() {
+        let shared = Shared::new(&crate::settings::Settings::default());
+        let (release, wait_release) = mpsc::channel();
+        let (begun, wait_begun) = mpsc::channel();
+        let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let recognized = called.clone();
+        let mut view = OcrView::default();
+        view.start_task(
+            None,
+            Some(7),
+            shared.clone(),
+            move || {
+                begun.send(()).unwrap();
+                wait_release.recv_timeout(Duration::from_secs(3)).unwrap();
+                Ok(Arc::new(RgbaImage::new(2, 2)))
+            },
+            move |_| {
+                recognized.store(true, Ordering::Relaxed);
+                Ok(vec![])
+            },
+        );
+        wait_begun.recv_timeout(Duration::from_secs(3)).unwrap();
+        view.cancel();
+        release.send(()).unwrap();
+        assert!(shared
+            .shutdown
+            .join_until(Instant::now() + Duration::from_secs(3))
+            .is_empty());
+        assert!(!called.load(Ordering::Relaxed));
+        view.poll();
+        assert!(view.job.is_none());
+    }
+
+    #[test]
+    fn history_size_limits_and_missing_items_fail_without_recognition() {
+        for (width, height) in [(0, 1), (1, MAX_OCR_DIMENSION + 1), (9000, 9000)] {
+            assert!(check_image_size(width, height).is_err());
+        }
+        assert!(check_image_size(8000, 8000).is_ok());
+        let dir = tempfile::tempdir().unwrap();
+        Store::open(dir.path()).unwrap();
+        assert!(load_item(-1, dir.path()).is_err());
+    }
+
+    #[test]
+    fn history_superseded_worker_cannot_publish_late_recognition() {
+        let shared = Shared::new(&crate::settings::Settings::default());
+        let (begun, wait_begun) = mpsc::channel();
+        let (release, wait_release) = mpsc::channel();
+        let mut view = OcrView::default();
+        view.start_task(
+            None,
+            Some(1),
+            shared.clone(),
+            || Ok(Arc::new(RgbaImage::new(2, 2))),
+            move |_| {
+                begun.send(()).unwrap();
+                wait_release.recv_timeout(Duration::from_secs(3)).unwrap();
+                Ok(vec![line("old", 0.0, 0.0, 2.0, 1.0)])
+            },
+        );
+        wait_begun.recv_timeout(Duration::from_secs(3)).unwrap();
+        view.set_result(
+            RgbaImage::new(2, 2),
+            Some(vec![line("new", 0.0, 0.0, 2.0, 1.0)]),
+        );
+        release.send(()).unwrap();
+        assert!(shared
+            .shutdown
+            .join_until(Instant::now() + Duration::from_secs(3))
+            .is_empty());
+        view.poll();
+        assert_eq!(view.text(), Some("new"));
+    }
+
+    #[test]
+    fn leaving_ocr_discards_a_pending_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = crate::settings::Settings::default();
+        let mut app = HubApp::build(
+            egui::Context::default(),
+            Shared::new(&settings),
+            Store::open(dir.path()).unwrap(),
+            dir.path().to_path_buf(),
+            settings,
+        );
+        app.page = super::super::Page::Ocr;
+        app.ocr.set_loading(None);
+        app.set_page(super::super::Page::Panel);
+        assert!(app.ocr.job.is_none());
     }
 }

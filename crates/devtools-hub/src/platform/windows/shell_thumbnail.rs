@@ -21,8 +21,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::Shell::{
-    IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF,
-    SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY,
+    IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF, SIIGBF_BIGGERSIZEOK,
+    SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY,
 };
 
 use super::wide;
@@ -49,7 +49,8 @@ fn image_for(path: &Path, size: u32, flags: SIIGBF) -> Option<(u32, u32, Vec<u8>
     unsafe {
         // 缩略图线程是专用线程：在这里初始化 STA，重复调用返回 S_FALSE 也不报错。
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide_path.as_ptr()), None).ok()?;
+        let item: IShellItem =
+            SHCreateItemFromParsingName(PCWSTR(wide_path.as_ptr()), None).ok()?;
         let factory: IShellItemImageFactory = item.cast().ok()?;
         let bitmap: HBITMAP = factory
             .GetImage(
@@ -182,6 +183,9 @@ mod icon_tests {
         // 目录没有内容预览：`thumbnail`（THUMBNAILONLY）会失败，`icon` 必须成功。
         assert!(thumbnail(&sub, 192).is_none(), "目录不该有内容预览");
         let (width, height, _) = icon(&sub, 96).expect("目录应该有图标");
-        assert!(width >= 64 && height >= 64, "应按请求尺寸出图：{width}x{height}");
+        assert!(
+            width >= 64 && height >= 64,
+            "应按请求尺寸出图：{width}x{height}"
+        );
     }
 }

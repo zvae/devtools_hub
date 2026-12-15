@@ -153,7 +153,7 @@ impl Shared {
                 max_items: settings.max_items(),
             }),
             placement: Mutex::new(settings.placement),
-            panel_size: Mutex::new(settings.window_size),
+            panel_size: Mutex::new(settings.panel_size()),
             update: Mutex::new(UpdateState::default()),
             events: Mutex::new(VecDeque::new()),
             ctx: OnceLock::new(),
@@ -171,7 +171,7 @@ impl Shared {
             max_items: settings.max_items(),
         };
         *self.placement.lock().unwrap() = settings.placement;
-        *self.panel_size.lock().unwrap() = settings.window_size;
+        *self.panel_size.lock().unwrap() = settings.panel_size();
         self.middle_click
             .store(settings.middle_click, Ordering::Relaxed);
         self.auto_check_updates

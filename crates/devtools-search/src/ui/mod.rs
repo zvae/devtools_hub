@@ -26,9 +26,9 @@ use egui::Ui;
 
 use crate::application::protocol::{Command, Event, RootStatus};
 use crate::application::service::{Lifecycle, Service, WindowPolicy};
-use crate::SystemMenuChoice;
 use crate::settings::{ResultView, SearchSettings};
 use crate::HostServices;
+use crate::SystemMenuChoice;
 
 use cache::RowCache;
 use icon_cache::IconCache;
@@ -366,8 +366,9 @@ impl SearchModule {
         self.view.composing = false;
         self.view.history_open = false;
         self.host.set_search_space_behavior(false);
-        self.service
-            .handle(Command::RememberSize { size: self.last_size });
+        self.service.handle(Command::RememberSize {
+            size: self.last_size,
+        });
         self.service
             .handle(Command::VisibilityChanged { visible: false });
     }
@@ -503,8 +504,9 @@ impl SearchModule {
                         .unwrap_or_else(|| self.service.settings().clone());
                     draft.permission_onboarding_completed = true;
                     self.view.draft = Some(draft.clone());
-                    self.service
-                        .handle(Command::ApplySettings { draft: Box::new(draft) });
+                    self.service.handle(Command::ApplySettings {
+                        draft: Box::new(draft),
+                    });
                     if choice == permissions::PermAction::Begin {
                         self.service.handle(Command::StartIndexing);
                     }
@@ -535,8 +537,9 @@ impl SearchModule {
                 }
                 if outcome.apply {
                     if let Some(draft) = self.view.draft.clone() {
-                        self.service
-                            .handle(Command::ApplySettings { draft: Box::new(draft) });
+                        self.service.handle(Command::ApplySettings {
+                            draft: Box::new(draft),
+                        });
                     }
                 }
                 if outcome.back {
@@ -554,8 +557,7 @@ impl SearchModule {
                 }
                 if header.drag && !self.host.start_window_drag() {
                     // 平台层不自己拖动时（Windows）交给 winit。
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
                 if header.toggle_case {
                     self.view.case_sensitive = !self.view.case_sensitive;
@@ -664,8 +666,9 @@ impl SearchModule {
                     let mut draft = self.service.settings().clone();
                     draft.ui.columns = columns;
                     self.view.columns = draft.ui.columns.clone();
-                    self.service
-                        .handle(Command::ApplySettings { draft: Box::new(draft) });
+                    self.service.handle(Command::ApplySettings {
+                        draft: Box::new(draft),
+                    });
                 }
                 if action.close {
                     close = true;
@@ -713,7 +716,9 @@ impl SearchModule {
     fn submit(&mut self) {
         let text = self.view.query.trim().to_string();
         // 空查询且没有范围、也不是"列出全部"时不发命令。
-        if text.is_empty() && self.view.scope.is_none() && !self.service.settings().show_all_on_empty
+        if text.is_empty()
+            && self.view.scope.is_none()
+            && !self.service.settings().show_all_on_empty
         {
             return;
         }
@@ -790,13 +795,7 @@ impl SearchModule {
             }
         }
         if let Some(index) = action.apply {
-            if let Some(entry) = self
-                .service
-                .settings()
-                .saved_searches
-                .get(index)
-                .cloned()
-            {
+            if let Some(entry) = self.service.settings().saved_searches.get(index).cloned() {
                 self.view.query = entry.query;
                 self.view.scope = entry.scope;
                 self.view.case_sensitive = entry.case_sensitive;
@@ -994,13 +993,31 @@ mod tests {
     #[test]
     fn sort_cycles_through_asc_desc_default() {
         // 文件名列：第一次升、再降、再回默认。
-        assert_eq!(next_sort((SortColumn::Path, false), SortColumn::Name), (SortColumn::Name, Some(false)));
-        assert_eq!(next_sort((SortColumn::Name, false), SortColumn::Name), (SortColumn::Name, Some(true)));
-        assert_eq!(next_sort((SortColumn::Name, true), SortColumn::Name), (SortColumn::Name, None));
+        assert_eq!(
+            next_sort((SortColumn::Path, false), SortColumn::Name),
+            (SortColumn::Name, Some(false))
+        );
+        assert_eq!(
+            next_sort((SortColumn::Name, false), SortColumn::Name),
+            (SortColumn::Name, Some(true))
+        );
+        assert_eq!(
+            next_sort((SortColumn::Name, true), SortColumn::Name),
+            (SortColumn::Name, None)
+        );
         // 换列从升序开始。
-        assert_eq!(next_sort((SortColumn::Size, true), SortColumn::Modified), (SortColumn::Modified, Some(false)));
+        assert_eq!(
+            next_sort((SortColumn::Size, true), SortColumn::Modified),
+            (SortColumn::Modified, Some(false))
+        );
         // 路径列：升 → 降 → 默认。
-        assert_eq!(next_sort((SortColumn::Path, false), SortColumn::Path), (SortColumn::Path, Some(true)));
-        assert_eq!(next_sort((SortColumn::Path, true), SortColumn::Path), (SortColumn::Path, None));
+        assert_eq!(
+            next_sort((SortColumn::Path, false), SortColumn::Path),
+            (SortColumn::Path, Some(true))
+        );
+        assert_eq!(
+            next_sort((SortColumn::Path, true), SortColumn::Path),
+            (SortColumn::Path, None)
+        );
     }
 }

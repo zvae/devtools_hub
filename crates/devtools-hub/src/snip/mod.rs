@@ -425,15 +425,50 @@ pub fn image_snapshot(png: Vec<u8>) -> Snapshot {
 
 /// 取出剪贴板快照中的图片（按 [`uti::IMAGE_TYPES`] 的顺序找第一个能解码的）。
 pub fn image_from_snapshot(snapshot: &Snapshot) -> Option<RgbaImage> {
-    uti::IMAGE_TYPES.iter().find_map(|kind| {
-        let data = snapshot.first(kind)?;
-        ImageReader::new(Cursor::new(data))
-            .with_guessed_format()
-            .ok()?
-            .decode()
-            .ok()
-            .map(|image| image.to_rgba8())
-    })
+    decode_snapshot_image(snapshot, None).ok()
+}
+
+/// OCR 等后台任务使用：先读图片头校验尺寸，再在分配像素缓冲之前设置解码上限。
+pub fn image_from_snapshot_limited(
+    snapshot: &Snapshot,
+    max_dimension: u32,
+    max_pixels: u64,
+) -> Result<RgbaImage> {
+    decode_snapshot_image(snapshot, Some((max_dimension, max_pixels)))
+}
+
+fn decode_snapshot_image(snapshot: &Snapshot, bounds: Option<(u32, u64)>) -> Result<RgbaImage> {
+    for kind in uti::IMAGE_TYPES {
+        let Some(data) = snapshot.first(kind) else {
+            continue;
+        };
+        let reader = || ImageReader::new(Cursor::new(data)).with_guessed_format();
+        if let Some((max_dimension, max_pixels)) = bounds {
+            let Ok((width, height)) = reader()?.into_dimensions() else {
+                continue;
+            };
+            if width == 0
+                || height == 0
+                || width > max_dimension
+                || height > max_dimension
+                || u64::from(width) * u64::from(height) > max_pixels
+            {
+                anyhow::bail!("图片尺寸超出文字识别上限（最长边 {max_dimension} 像素、总计 {max_pixels} 像素）");
+            }
+        }
+        let mut decoder = reader()?;
+        if let Some((max_dimension, max_pixels)) = bounds {
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(max_dimension);
+            limits.max_image_height = Some(max_dimension);
+            limits.max_alloc = Some(max_pixels.saturating_mul(8));
+            decoder.limits(limits);
+        }
+        if let Ok(image) = decoder.decode() {
+            return Ok(image.to_rgba8());
+        }
+    }
+    anyhow::bail!("该条目不包含可解码的图片")
 }
 
 /// 保存对话框返回的路径没有 `.png` 后缀时补上（文件名里可能有别的点，不能用 `with_extension` 替换）。
@@ -670,5 +705,23 @@ mod tests {
             ensure_png("a/b.PNG".into()),
             std::path::PathBuf::from("a/b.PNG")
         );
+    }
+    #[test]
+    fn limited_history_decode_checks_dimensions_and_pixel_count() {
+        let image = RgbaImage::new(10, 8);
+        let snapshot = image_snapshot(encode_png(&image, true).unwrap());
+        assert_eq!(
+            image_from_snapshot_limited(&snapshot, 10, 80).unwrap(),
+            image
+        );
+        assert!(image_from_snapshot_limited(&snapshot, 9, 80)
+            .unwrap_err()
+            .to_string()
+            .contains("上限"));
+        assert!(image_from_snapshot_limited(&snapshot, 10, 79)
+            .unwrap_err()
+            .to_string()
+            .contains("上限"));
+        assert!(image_from_snapshot_limited(&Snapshot::from_text("no image"), 10, 80).is_err());
     }
 }

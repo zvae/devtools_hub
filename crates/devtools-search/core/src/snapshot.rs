@@ -337,7 +337,8 @@ impl SnapshotStore {
         };
         drop(lock);
         let mut bytes = Vec::new();
-        file.take(MAX_SNAPSHOT_BYTES + HEADER_LEN as u64 + 1).read_to_end(&mut bytes)?;
+        file.take(MAX_SNAPSHOT_BYTES + HEADER_LEN as u64 + 1)
+            .read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_SNAPSHOT_BYTES + HEADER_LEN as u64 {
             return Err(SnapshotError::Invalid("快照文件超过读取预算"));
         }
@@ -366,7 +367,10 @@ impl SnapshotStore {
             return Ok(());
         };
         if entry.generation == generation
-            && entry.checkpoint.as_ref().is_none_or(|previous| previous.last_event_id < checkpoint.last_event_id)
+            && entry
+                .checkpoint
+                .as_ref()
+                .is_none_or(|previous| previous.last_event_id < checkpoint.last_event_id)
         {
             entry.checkpoint = Some(checkpoint.clone());
             self.write_manifest(&manifest)?;
@@ -530,19 +534,33 @@ mod tests {
         let mut index = RootIndex::new(RootId(0));
         index.insert(None, OsStr::new("root"), NodeKind::Dir, NodeMeta::default());
         index.commit();
-        let generation = store.save("root", &index, &identity(), 7, &EventCheckpoint::default()).unwrap();
+        let generation = store
+            .save("root", &index, &identity(), 7, &EventCheckpoint::default())
+            .unwrap();
         let path = store.snapshot_path("root", generation);
         let original = fs::read(&path).unwrap();
-        let checkpoint = EventCheckpoint { last_event_id: 10, stream_id: "stream".into() };
-        store.advance_checkpoint("root", generation, &checkpoint, || true).unwrap();
+        let checkpoint = EventCheckpoint {
+            last_event_id: 10,
+            stream_id: "stream".into(),
+        };
+        store
+            .advance_checkpoint("root", generation, &checkpoint, || true)
+            .unwrap();
         let loaded = store.load_latest("root").unwrap().unwrap();
         assert_eq!(loaded.storage_generation, Some(generation));
         assert_eq!(loaded.checkpoint, checkpoint);
         assert_eq!(fs::read(&path).unwrap(), original);
 
-        store.save("root", &index, &identity(), 7, &EventCheckpoint::default()).unwrap();
-        store.advance_checkpoint("root", generation, &checkpoint, || true).unwrap();
-        assert_eq!(store.load_latest("root").unwrap().unwrap().checkpoint, EventCheckpoint::default());
+        store
+            .save("root", &index, &identity(), 7, &EventCheckpoint::default())
+            .unwrap();
+        store
+            .advance_checkpoint("root", generation, &checkpoint, || true)
+            .unwrap();
+        assert_eq!(
+            store.load_latest("root").unwrap().unwrap().checkpoint,
+            EventCheckpoint::default()
+        );
     }
 
     fn identity() -> RootLocation {
@@ -569,7 +587,16 @@ mod tests {
         );
         index.commit();
         let id = identity();
-        let bytes = encode(&index, &id, 7, &EventCheckpoint { last_event_id: 99, stream_id: "s".into() }).unwrap();
+        let bytes = encode(
+            &index,
+            &id,
+            7,
+            &EventCheckpoint {
+                last_event_id: 99,
+                stream_id: "s".into(),
+            },
+        )
+        .unwrap();
         let decoded = decode(&bytes).unwrap();
         assert_eq!(decoded.index.len(), 2);
         assert_eq!(decoded.identity, id);
@@ -587,7 +614,10 @@ mod tests {
         index.insert(None, OsStr::new("root"), NodeKind::Dir, NodeMeta::default());
         index.commit();
         let bytes = encode(&index, &identity(), 0, &EventCheckpoint::default()).unwrap();
-        assert!(matches!(decode(&bytes[..20]), Err(SnapshotError::Invalid(_))));
+        assert!(matches!(
+            decode(&bytes[..20]),
+            Err(SnapshotError::Invalid(_))
+        ));
         let mut bad = bytes.clone();
         bad[0] = b'X';
         assert!(matches!(decode(&bad), Err(SnapshotError::Invalid(_))));
@@ -596,7 +626,10 @@ mod tests {
         assert!(matches!(decode(&bad), Err(SnapshotError::Invalid(_))));
         let mut bad = bytes;
         *bad.last_mut().unwrap() ^= 0xff;
-        assert!(matches!(decode(&bad), Err(SnapshotError::Invalid("校验和不匹配"))));
+        assert!(matches!(
+            decode(&bad),
+            Err(SnapshotError::Invalid("校验和不匹配"))
+        ));
     }
 
     #[test]
@@ -609,11 +642,15 @@ mod tests {
         let id = identity();
         let key = crate::volumes::root_key(&id);
         assert!(store.load_latest(&key).unwrap().is_none());
-        store.save(&key, &index, &id, 0, &EventCheckpoint::default()).unwrap();
+        store
+            .save(&key, &index, &id, 0, &EventCheckpoint::default())
+            .unwrap();
         let loaded = store.load_latest(&key).unwrap().unwrap();
         assert_eq!(loaded.index.len(), 1);
         // 保存新代数后旧文件被清理。
-        store.save(&key, &index, &id, 0, &EventCheckpoint::default()).unwrap();
+        store
+            .save(&key, &index, &id, 0, &EventCheckpoint::default())
+            .unwrap();
         let bins = fs::read_dir(store.dir())
             .unwrap()
             .flatten()

@@ -1,7 +1,9 @@
 //! 全应用统一收尾：先停止新任务，再保存持久状态、释放窗口与钩子，最后等待后台线程退出。
 
-use super::{lock_search, search_window, HubApp, OcrView, Page};
-use crate::{platform, shutdown, update};
+use super::{lock_search, search_window, HubApp, OcrView};
+#[cfg(windows)]
+use crate::platform;
+use crate::{shutdown, update};
 use std::time::Instant;
 
 impl HubApp {
@@ -65,13 +67,7 @@ impl HubApp {
             }
         }
         self.translate_storage.shutdown(deadline);
-        if self.page == Page::Panel && !platform::panel::is_waking() {
-            if let Some(rect) = self.ctx.input(|input| input.viewport().inner_rect) {
-                if rect.width() > 100.0 && rect.height() > 100.0 {
-                    self.settings.window_size = [rect.width().round(), rect.height().round()];
-                }
-            }
-        }
+        self.remember_viewport_size();
         // 退出时直接写设置，不能用 persist_settings 再次启动搜索或注册快捷键。
         if let Err(error) = self.settings.save(&self.data_dir) {
             tracing::warn!("退出时保存设置失败：{error:#}");
@@ -81,6 +77,7 @@ impl HubApp {
         self.panel.items.clear();
         self.panel.release_preview();
         self.code.clear();
+        self.smart.clear();
         if let Some(liquid) = &self.liquid {
             liquid.release_targets();
         }

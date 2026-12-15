@@ -60,11 +60,7 @@ impl FsWatcher {
     }
 
     /// 取下一批变化：等到第一个事件后，再静默收集 `idle` 时间或攒满一批。
-    pub fn next_batch(
-        &self,
-        idle: Duration,
-        cancel: &AtomicBool,
-    ) -> Option<WatchBatch> {
+    pub fn next_batch(&self, idle: Duration, cancel: &AtomicBool) -> Option<WatchBatch> {
         let mut paths = Vec::new();
         match self.rx.recv_timeout(IDLE_POLL) {
             Ok(Ok(event)) => {

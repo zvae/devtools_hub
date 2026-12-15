@@ -359,7 +359,10 @@ impl Runtime {
                 let journal = if persist {
                     crate::platform::journal::Journal::capture(&slot.mount)
                         .inspect_err(|err| {
-                            tracing::debug!("无法获取 {} 的日志检查点：{err}", slot.mount.display());
+                            tracing::debug!(
+                                "无法获取 {} 的日志检查点：{err}",
+                                slot.mount.display()
+                            );
                         })
                         .ok()
                 } else {
@@ -483,13 +486,23 @@ impl Runtime {
     }
 
     /// 可见行在查询池读取：构造路径及等待索引读锁都不能阻塞滚动所在的 UI 线程。
-    pub fn spawn_load_rows(&self, ids: Arc<Vec<ResultId>>, start: u32, count: u32, generation: u64) {
+    pub fn spawn_load_rows(
+        &self,
+        ids: Arc<Vec<ResultId>>,
+        start: u32,
+        count: u32,
+        generation: u64,
+    ) {
         let slots = self.slots();
         let tx = self.events.clone();
         let repaint = self.repaint.clone();
         self.query_pool.spawn_fifo(move || {
             let rows = load_rows(&slots, &ids, start, count);
-            let _ = tx.send(Event::Rows { generation, start, rows });
+            let _ = tx.send(Event::Rows {
+                generation,
+                start,
+                rows,
+            });
             repaint();
         });
     }
@@ -1096,9 +1109,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (tx, rx) = channel();
         let (repaint_tx, repaint_rx) = channel();
-        let runtime = Runtime::new(dir.path().join("snapshots"), tx, Arc::new(move || {
-            let _ = repaint_tx.send(());
-        }));
+        let runtime = Runtime::new(
+            dir.path().join("snapshots"),
+            tx,
+            Arc::new(move || {
+                let _ = repaint_tx.send(());
+            }),
+        );
         let mount = dir.path().join("files");
         let identity = RootLocation {
             volume_id: VolumeId::fallback_absolute(&mount),
@@ -1108,8 +1125,18 @@ mod tests {
         let slot = runtime.add_slot(identity, mount.clone());
         let id = {
             let mut index = slot.index.write().unwrap();
-            let root = index.insert(None, OsStr::new("files"), NodeKind::Dir, NodeMeta::default());
-            let node = index.insert(Some(root), OsStr::new("test.png"), NodeKind::File, NodeMeta::default());
+            let root = index.insert(
+                None,
+                OsStr::new("files"),
+                NodeKind::Dir,
+                NodeMeta::default(),
+            );
+            let node = index.insert(
+                Some(root),
+                OsStr::new("test.png"),
+                NodeKind::File,
+                NodeMeta::default(),
+            );
             index.commit();
             ResultId::new(slot.id, node, index.epoch())
         };
@@ -1127,14 +1154,19 @@ mod tests {
             returned
         });
         assert!(returned.is_ok(), "取行请求不应等待索引写锁");
-        let Event::Rows { generation, rows, .. } = rx.recv_timeout(Duration::from_secs(2)).unwrap() else {
+        let Event::Rows {
+            generation, rows, ..
+        } = rx.recv_timeout(Duration::from_secs(2)).unwrap()
+        else {
             panic!("应返回行数据");
         };
         assert_eq!(generation, 42);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "test.png");
         assert_eq!(PathBuf::from(&rows[0].path), mount.join("test.png"));
-        repaint_rx.recv_timeout(Duration::from_secs(2)).expect("数据到达后应唤醒界面");
+        repaint_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("数据到达后应唤醒界面");
     }
 
     #[test]

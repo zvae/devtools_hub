@@ -16,9 +16,9 @@ use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, SetWindowsHookExW, HC_ACTION, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT,
-    PeekMessageW, PostThreadMessageW, UnhookWindowsHookEx, PM_NOREMOVE,
-    WH_MOUSE_LL, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_QUIT,
+    CallNextHookEx, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
+    UnhookWindowsHookEx, HC_ACTION, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_MOUSE_LL,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_QUIT,
 };
 
 /// 中键按下时的回调，返回是否已处理。
@@ -72,7 +72,9 @@ pub fn stop() -> Option<JoinHandle<()>> {
     let id = THREAD_ID.load(Ordering::Acquire);
     if id != 0 {
         // SAFETY: 线程 ID 在消息队列创建后发布；WM_QUIT 只结束本应用的钩子线程。
-        unsafe { PostThreadMessageW(id, WM_QUIT, 0, 0); }
+        unsafe {
+            PostThreadMessageW(id, WM_QUIT, 0, 0);
+        }
     }
     WORKER.lock().unwrap_or_else(|p| p.into_inner()).take()
 }

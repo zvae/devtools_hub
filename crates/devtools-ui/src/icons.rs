@@ -35,6 +35,7 @@ pub enum Icon {
     List,
     ChevronUp,
     ChevronDown,
+    ChevronRight,
     // 截屏标注工具栏（参照 Snipaste 的工具栏）。
     /// 矩形 / 椭圆工具。
     Shapes,
@@ -233,10 +234,7 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Trash => {
             line(&[(2.8, 4.6), (13.2, 4.6)]);
             line(&[(6.4, 4.4), (6.4, 2.6), (9.6, 2.6), (9.6, 4.4)]);
-            closed(
-                &[(4.4, 4.8), (11.6, 4.8), (10.8, 14.0), (5.2, 14.0)],
-                false,
-            );
+            closed(&[(4.4, 4.8), (11.6, 4.8), (10.8, 14.0), (5.2, 14.0)], false);
         }
         Icon::Link => {
             // 两个相扣的圆角环。
@@ -318,6 +316,7 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         }
         Icon::ChevronUp => line(&[(3.0, 10.5), (8.0, 5.5), (13.0, 10.5)]),
         Icon::ChevronDown => line(&[(3.0, 5.5), (8.0, 10.5), (13.0, 5.5)]),
+        Icon::ChevronRight => line(&[(5.5, 3.0), (10.5, 8.0), (5.5, 13.0)]),
         Icon::Shapes => {
             painter.rect_stroke(
                 g.rect(2.4, 2.8, 10.4, 10.0),

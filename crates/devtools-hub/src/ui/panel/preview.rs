@@ -1,11 +1,13 @@
 //! 空格 / ⌘Y 打开的大预览：完整内容、元信息与粘贴按钮。
 
-use devtools_clipboard::{ClipItem, ContentKind, FAVORITES_LIST_ID};
+use devtools_clipboard::{ClipItem, ContentKind, Store, FAVORITES_LIST_ID};
 use egui::{Align, Color32, Frame, Layout, Margin, RichText, Sense, Stroke, Ui, Vec2};
 
 use super::cards::fit;
+use super::smart_preview::{SmartKind, SmartPreview};
 use super::Action;
-use crate::ui::code_text;
+use crate::settings::PanelMode;
+use crate::ui::code_text::{self, CodeStyles};
 use crate::ui::fonts;
 use crate::ui::icons::{self, Icon};
 use crate::ui::style::{self, kind_color, kind_icon, Palette};
@@ -49,6 +51,7 @@ impl HubApp {
                 char_count,
             });
         }
+        let smart = self.smart.get(&self.store, &item);
         // 暂时取出预览，绘制时需要可变借用 self（纹理缓存），结束后放回。
         let Some(preview) = self.panel.preview.take() else {
             return;
@@ -60,8 +63,12 @@ impl HubApp {
                 let favorite = item.in_list(FAVORITES_LIST_ID);
                 centered_row(ui, 30.0, |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    if icon_button(ui, Icon::Back, false, palette).clicked() {
-                        actions.push(Action::TogglePreview);
+                    if self.settings.panel_mode == PanelMode::Compact {
+                        if icon_button(ui, Icon::Back, false, palette).clicked() {
+                            actions.push(Action::TogglePreview);
+                        }
+                    } else {
+                        ui.add_space(28.0);
                     }
                     let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                     icons::paint(
@@ -164,7 +171,7 @@ impl HubApp {
                     |ui| {
                         ui.set_min_size(ui.available_size());
                         match item.kind {
-                            ContentKind::Image => self.image_preview(ui, &item),
+                            ContentKind::Image => self.image_preview(ui, &item, actions),
                             ContentKind::Files => {
                                 files_preview(ui, &preview.text, palette, actions)
                             }
@@ -176,31 +183,18 @@ impl HubApp {
                                 }
                             }
                             _ => {
-                                egui::ScrollArea::both()
-                                    .id_salt("preview-text")
-                                    .auto_shrink([false, false])
-                                    .show(ui, |ui| {
-                                        let text: egui::WidgetText =
-                                            match self.code.get(&self.store, &item) {
-                                                Some(runs) => {
-                                                    code_text::preview_job(&runs, palette, 12.5)
-                                                        .into()
-                                                }
-                                                None => RichText::new(&preview.text)
-                                                    .monospace()
-                                                    .size(12.5)
-                                                    .color(palette.text)
-                                                    .into(),
-                                            };
-                                        ui.add(egui::Label::new(text).extend());
-                                        if preview.truncated {
-                                            let note =
-                                                format!("…… 仅显示前 {PREVIEW_MAX_CHARS} 个字符");
-                                            ui.label(
-                                                RichText::new(note).color(palette.weak).italics(),
-                                            );
-                                        }
-                                    });
+                                if let Some(smart) = &smart {
+                                    smart_preview_ui(ui, smart, palette, actions);
+                                } else {
+                                    plain_preview_ui(
+                                        ui,
+                                        &preview,
+                                        &item,
+                                        &mut self.code,
+                                        &self.store,
+                                        palette,
+                                    );
+                                }
                             }
                         }
                     },
@@ -208,22 +202,146 @@ impl HubApp {
             });
         self.panel.preview = Some(preview);
     }
+}
 
-    /// 图片预览：等比缩放到可用空间内居中显示。
-    fn image_preview(&mut self, ui: &mut Ui, item: &ClipItem) {
+fn plain_preview_ui(
+    ui: &mut Ui,
+    preview: &Preview,
+    item: &ClipItem,
+    code: &mut CodeStyles,
+    store: &Store,
+    palette: &Palette,
+) {
+    egui::ScrollArea::both()
+        .id_salt("preview-text")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let text: egui::WidgetText = match code.get(store, item) {
+                Some(runs) => code_text::preview_job(&runs, palette, 12.5).into(),
+                None => RichText::new(&preview.text)
+                    .monospace()
+                    .size(12.5)
+                    .color(palette.text)
+                    .into(),
+            };
+            ui.add(egui::Label::new(text).extend());
+            if preview.truncated {
+                let note = format!("…… 仅显示前 {PREVIEW_MAX_CHARS} 个字符");
+                ui.label(RichText::new(note).color(palette.weak).italics());
+            }
+        });
+}
+
+fn smart_preview_ui(
+    ui: &mut Ui,
+    smart: &SmartPreview,
+    palette: &Palette,
+    actions: &mut Vec<Action>,
+) {
+    match &smart.kind {
+        SmartKind::Color {
+            rgba,
+            hex,
+            original,
+        } => {
+            ui.centered_and_justified(|ui| {
+                ui.vertical_centered(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(96.0), Sense::hover());
+                    ui.painter().rect_filled(
+                        rect,
+                        style::SMALL_RADIUS,
+                        Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3]),
+                    );
+                    ui.painter().rect_stroke(
+                        rect,
+                        style::SMALL_RADIUS,
+                        Stroke::new(1.0, palette.card_stroke),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(hex).monospace().color(palette.text));
+                    ui.label(
+                        RichText::new(format!(
+                            "rgba({}, {}, {}, {:.3})",
+                            rgba[0],
+                            rgba[1],
+                            rgba[2],
+                            f32::from(rgba[3]) / 255.0
+                        ))
+                        .monospace()
+                        .color(palette.text),
+                    );
+                    ui.label(
+                        RichText::new(format!("原始值：{original}"))
+                            .monospace()
+                            .color(palette.weak),
+                    );
+                });
+            });
+        }
+        SmartKind::Json { formatted } => {
+            egui::ScrollArea::both()
+                .id_salt("preview-json")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.label(RichText::new("JSON").strong().color(palette.accent));
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(formatted).monospace().color(palette.text));
+                });
+        }
+        SmartKind::Jwt { header, payload } => {
+            egui::ScrollArea::both()
+                .id_salt("preview-jwt")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new("JWT · 仅解码显示，未校验签名")
+                            .strong()
+                            .color(palette.warn),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Header").color(palette.accent));
+                    ui.label(RichText::new(header).monospace().color(palette.text));
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Payload").color(palette.accent));
+                    ui.label(RichText::new(payload).monospace().color(palette.text));
+                });
+        }
+        SmartKind::Url { display, original } => {
+            ui.label(RichText::new(display).color(palette.accent));
+            ui.label(RichText::new(original).monospace().color(palette.text));
+            if ui.button("在浏览器中打开").clicked() {
+                actions.push(Action::OpenUrl(original.clone()));
+            }
+        }
+    }
+}
+
+/// 图片预览：等比缩放到可用空间内居中显示。
+impl HubApp {
+    fn image_preview(&mut self, ui: &mut Ui, item: &ClipItem, actions: &mut Vec<Action>) {
+        let available = ui.available_size() - Vec2::new(0.0, 36.0);
         match self.textures.get(ui.ctx(), &self.store, item.id) {
             Some(texture) => {
-                let size = fit(texture.size_vec2(), ui.available_size());
-                ui.centered_and_justified(|ui| {
+                let size = fit(texture.size_vec2(), available.max(Vec2::ZERO));
+                ui.vertical_centered(|ui| {
                     ui.add(
                         egui::Image::from_texture(&texture)
                             .fit_to_exact_size(size)
                             .corner_radius(style::SMALL_RADIUS),
                     );
+                    if ui.button("提取文字").clicked() {
+                        actions.push(Action::Ocr(item.id));
+                    }
                 });
             }
             None => {
-                ui.label(RichText::new("无法生成该图片格式的预览，粘贴不受影响").weak());
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new("无法生成该图片格式的预览，粘贴不受影响").weak());
+                    if ui.button("提取文字").clicked() {
+                        actions.push(Action::Ocr(item.id));
+                    }
+                });
             }
         }
     }

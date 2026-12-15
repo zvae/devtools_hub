@@ -181,7 +181,9 @@ mod tests {
     #[test]
     fn reports_io_error_for_missing_directory() {
         let mut entries = Vec::new();
-        assert!(StdFs.list_dir(Path::new("/definitely/not/here"), &mut entries).is_err());
+        assert!(StdFs
+            .list_dir(Path::new("/definitely/not/here"), &mut entries)
+            .is_err());
     }
 
     #[cfg(windows)]
@@ -207,7 +209,10 @@ mod tests {
         // canonicalize 的结果简化后与手写路径一致（同一目录只差前缀）。
         let dir = tempfile::tempdir().unwrap();
         let canonical = std::fs::canonicalize(dir.path()).unwrap();
-        let stripped = canonical.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+        let stripped = canonical
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .to_string();
         assert_eq!(simplify(canonical), PathBuf::from(stripped));
     }
 }

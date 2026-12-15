@@ -42,7 +42,7 @@ use crate::hotkey::{HotkeyAction, HotkeyService};
 use crate::platform::pasteboard::Pasteboard;
 use crate::platform::{floating, keyboard, panel as native_panel, Anchor, Backdrop, Placement};
 use crate::selection::{self, Selection};
-use crate::settings::Settings;
+use crate::settings::{PanelMode, Settings};
 use crate::shared::{AppEvent, Shared};
 use crate::tray::Tray;
 use crate::update::{self, Release};
@@ -64,6 +64,7 @@ use code_text::CodeStyles;
 use liquid_glass::LiquidGlass;
 use native_menu::NativeMenu;
 use ocr::OcrView;
+use panel::smart_preview::SmartPreviewCache;
 use panel::PanelView;
 use pin::{Pin, PinAction};
 use quick_panel::QuickPanelView;
@@ -151,6 +152,8 @@ pub struct HubApp {
     textures: Textures,
     /// 富文本代码的高亮样式。
     code: CodeStyles,
+    /// 普通文本的 JSON、JWT、颜色和 URL 预览缓存。
+    smart: SmartPreviewCache,
     /// 来源应用图标的纹理缓存。
     app_icons: AppIcons,
     toast: Option<Toast>,
@@ -334,6 +337,7 @@ impl HubApp {
             middle_click_started: false,
             textures: Textures::default(),
             code: CodeStyles::default(),
+            smart: SmartPreviewCache::default(),
             app_icons: AppIcons::default(),
             toast: None,
             accessibility_ok: keyboard::accessibility_trusted(false),
@@ -399,7 +403,7 @@ impl HubApp {
                     self.settings_view.reveal_translate = true;
                     native_panel::show(
                         Anchor::Placement(self.settings.placement),
-                        self.settings.window_size,
+                        self.settings.panel_size(),
                     );
                 }
                 AppEvent::OpenTool(action) => {
@@ -470,7 +474,11 @@ impl HubApp {
     fn set_page(&mut self, to: Page) {
         let from = self.page;
         if from == to {
+            self.apply_min_size();
             return;
+        }
+        if from == Page::Ocr {
+            self.ocr.cancel();
         }
         if let Page::Tool(id) = from {
             self.tools.on_hidden(id);
@@ -480,7 +488,6 @@ impl HubApp {
             if let Some(handle) = &self.search {
                 lock_search(handle).on_hidden();
             }
-            self.apply_min_size(false);
         }
         if to == Page::Search {
             if let Some(handle) = &self.search {
@@ -488,14 +495,18 @@ impl HubApp {
                 search.warm_up();
                 search.on_shown(self.search_entry.take());
             }
-            self.apply_min_size(true);
         }
+        self.apply_min_size();
     }
 
-    /// 搜索页需要 800×480 起，其他页面沿用窗口原来的最小尺寸。
-    fn apply_min_size(&self, searching: bool) {
-        let min = if searching {
+    /// 共用窗口切页时恢复该页面的最小尺寸，避免双栏限制影响快捷面板。
+    fn apply_min_size(&self) {
+        let min = if self.page == Page::Search {
             egui::vec2(800.0, 480.0)
+        } else if matches!(self.page, Page::Panel | Page::Settings)
+            && self.settings.panel_mode == PanelMode::Split
+        {
+            egui::vec2(600.0, 360.0)
         } else {
             egui::vec2(240.0, 120.0)
         };
@@ -503,29 +514,51 @@ impl HubApp {
             .send_viewport_cmd(egui::ViewportCommand::MinInnerSize(min));
     }
 
+    /// 保存当前页面的实际内容尺寸；调用者决定何时持久化。
+    fn remember_viewport_size(&mut self) -> bool {
+        if native_panel::is_waking() {
+            return false;
+        }
+        let Some(rect) = self.ctx.input(|i| i.viewport().inner_rect) else {
+            return false;
+        };
+        let size = [rect.width().round(), rect.height().round()];
+        if !size.iter().all(|v| v.is_finite() && *v > 100.0) {
+            return false;
+        }
+        match self.page {
+            Page::Panel | Page::Settings => {
+                let mode = self.settings.panel_mode;
+                if size == self.settings.panel_size_for(mode) {
+                    return false;
+                }
+                self.settings.set_panel_size(mode, size);
+            }
+            Page::Ocr => {
+                if size == self.settings.ocr_size {
+                    return false;
+                }
+                self.settings.ocr_size = size;
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// 打开 / 收起搜索窗口（热键、托盘、快捷面板都走这里，§4.5）。
     ///
     /// 隐藏面板，并记住用户调整过的窗口大小。
     /// 剪贴板面板、JSON 编辑器与提取文字分别记录；快捷面板的大小是固定的。
     fn hide_panel(&mut self, restore_focus: bool) {
-        if let Some(rect) = self.ctx.input(|i| i.viewport().inner_rect) {
-            let size = [rect.width().round(), rect.height().round()];
-            let saved = match self.page {
-                Page::Panel | Page::Settings => Some(&mut self.settings.window_size),
-                Page::Tool(_) => None,
-                Page::Ocr => Some(&mut self.settings.ocr_size),
-                Page::QuickActions | Page::Search => None,
-            };
-            if let Some(saved) = saved {
-                if size != *saved && size[0] > 100.0 && size[1] > 100.0 {
-                    *saved = size;
-                    self.persist_settings();
-                }
-            }
-            // 搜索页的尺寸由模块自己记住（§4.1 remember_size 无参，尺寸走这里）。
-            if self.page == Page::Search {
+        if self.remember_viewport_size() {
+            self.persist_settings();
+        }
+        // 搜索页的尺寸由模块自己记住。
+        if self.page == Page::Search {
+            if let Some(rect) = self.ctx.input(|i| i.viewport().inner_rect) {
                 if let Some(handle) = &self.search {
-                    lock_search(handle).remember_size(size);
+                    lock_search(handle)
+                        .remember_size([rect.width().round(), rect.height().round()]);
                 }
             }
         }
@@ -570,6 +603,7 @@ impl HubApp {
             liquid.release_targets();
         }
         self.code.clear();
+        self.smart.clear();
         self.panel.release_preview();
         self.panel_resources_released = true;
     }
@@ -734,7 +768,7 @@ impl HubApp {
         self.on_shown(Page::Panel);
         native_panel::show(
             Anchor::Placement(self.settings.placement),
-            self.settings.window_size,
+            self.settings.panel_size(),
         );
     }
 

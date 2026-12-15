@@ -304,6 +304,19 @@ unsafe fn resize(hwnd: HWND, size: [f32; 2]) -> bool {
     true
 }
 
+/// 只调整已显示面板的大小，不重新定位、显示或抢焦点。
+pub fn set_size(size: [f32; 2]) -> bool {
+    let hwnd = window();
+    if hwnd.is_null() {
+        return false;
+    }
+    // SAFETY: `window` 返回已绑定的面板窗口，resize 只调用尺寸相关 Win32 API。
+    unsafe {
+        resize(hwnd, size);
+    }
+    true
+}
+
 /// 按锚点摆放窗口，并限制在所在显示器的工作区内（不挡任务栏）。
 unsafe fn position(hwnd: HWND, anchor: Anchor) {
     let mut frame: RECT = zeroed();

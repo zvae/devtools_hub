@@ -1123,26 +1123,39 @@ mod tests {
         // 新查询尚未完成，界面仍显示第 20 代结果，应该能继续滚动加载。
         service.tx.send(rows(20)).unwrap();
         service.tx.send(rows(21)).unwrap();
-        let generations: Vec<_> = service.poll().events.into_iter().filter_map(|event| match event {
-            Event::Rows { generation, .. } => Some(generation),
-            _ => None,
-        }).collect();
+        let generations: Vec<_> = service
+            .poll()
+            .events
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Rows { generation, .. } => Some(generation),
+                _ => None,
+            })
+            .collect();
         assert_eq!(generations, [20]);
-        service.tx.send(Event::SearchDone(SearchResult {
-            session: service.session,
-            generation: 21,
-            total: 0,
-            took_ms: 0,
-            error: None,
-            notice: None,
-            ids: Arc::default(),
-        })).unwrap();
+        service
+            .tx
+            .send(Event::SearchDone(SearchResult {
+                session: service.session,
+                generation: 21,
+                total: 0,
+                took_ms: 0,
+                error: None,
+                notice: None,
+                ids: Arc::default(),
+            }))
+            .unwrap();
         service.tx.send(rows(20)).unwrap();
         service.tx.send(rows(21)).unwrap();
-        let generations: Vec<_> = service.poll().events.into_iter().filter_map(|event| match event {
-            Event::Rows { generation, .. } => Some(generation),
-            _ => None,
-        }).collect();
+        let generations: Vec<_> = service
+            .poll()
+            .events
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Rows { generation, .. } => Some(generation),
+                _ => None,
+            })
+            .collect();
         assert_eq!(generations, [21], "换结果后丢弃旧行响应");
     }
 

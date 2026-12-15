@@ -6,9 +6,9 @@
 
 use std::path::PathBuf;
 
+use devtools_search_core::{FileKind, NodeKind, SortColumn};
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Align2, Color32, CursorIcon, FontId, Key, Modifiers, Rect, Sense, Stroke, Ui, Vec2};
-use devtools_search_core::{FileKind, NodeKind, SortColumn};
 
 use super::icons::{self, Icon};
 use super::theme::{self, Palette};
@@ -282,8 +282,8 @@ fn detail_view(
     let row_height = theme::ROW_HEIGHT;
     // 卡片之间留 4px，和剪贴板列表一致（show_rows 会把它算进行距）。
     ui.spacing_mut().item_spacing.y = theme::ROW_GAP;
-    let max_height = (ui.available_height() - theme::STATUS_HEIGHT - theme::BOTTOM_PAD - 2.0)
-        .max(row_height);
+    let max_height =
+        (ui.available_height() - theme::STATUS_HEIGHT - theme::BOTTOM_PAD - 2.0).max(row_height);
     let mut area = egui::ScrollArea::vertical()
         .id_salt("search-detail")
         .auto_shrink([false, false])
@@ -297,10 +297,8 @@ fn detail_view(
         selection_background(ui, view);
         view.hit_cells.clear();
         for index in range {
-            let (rect, response) = ui.allocate_exact_size(
-                Vec2::new(ui.available_width(), row_height),
-                Sense::click(),
-            );
+            let (rect, response) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), row_height), Sense::click());
             let data = view.cache.get(index as u32).cloned();
             // 选中范围（Shift 连选 / ⌘A 全选）。
             let selected = view.is_selected(index);
@@ -383,8 +381,8 @@ fn grid_view(
     keyboard(ui, view, service, rows, action);
 
     let row_count = rows.div_ceil(cols);
-    let max_height = (ui.available_height() - theme::STATUS_HEIGHT - theme::BOTTOM_PAD - 2.0)
-        .max(style.cell_h);
+    let max_height =
+        (ui.available_height() - theme::STATUS_HEIGHT - theme::BOTTOM_PAD - 2.0).max(style.cell_h);
     ui.spacing_mut().item_spacing.y = GRID_GAP;
     let mut area = egui::ScrollArea::vertical()
         // 与详情视图分开记滚动位置：来回切换视图不会互相打断。
@@ -396,10 +394,7 @@ fn grid_view(
     }
     area.show_rows(ui, style.cell_h, row_count, |ui, range| {
         // 可见范围换算回结果下标（加载行数据按批请求）。
-        view.visible = (
-            (range.start * cols).min(rows),
-            (range.end * cols).min(rows),
-        );
+        view.visible = ((range.start * cols).min(rows), (range.end * cols).min(rows));
         selection_background(ui, view);
         view.hit_cells.clear();
         for row_index in range {
@@ -438,7 +433,11 @@ fn grid_cell(
     palette: &Palette,
     action: &mut ResultsAction,
 ) {
-    let response = ui.interact(cell, ui.id().with(("search-grid-cell", index)), Sense::click());
+    let response = ui.interact(
+        cell,
+        ui.id().with(("search-grid-cell", index)),
+        Sense::click(),
+    );
     let data = view.cache.get(index as u32).cloned();
     let selected = view.is_selected(index);
 
@@ -452,7 +451,10 @@ fn grid_cell(
     match data {
         Some(row) if !row.missing => {
             let icon_rect = Rect::from_center_size(
-                egui::pos2(cell.center().x, cell.top() + GRID_ICON_TOP + style.icon / 2.0),
+                egui::pos2(
+                    cell.center().x,
+                    cell.top() + GRID_ICON_TOP + style.icon / 2.0,
+                ),
                 Vec2::splat(style.icon),
             );
             // 缩略图/系统图标都从后台要（目录要的是系统文件夹图标，文件先试内容预览）。
@@ -493,7 +495,6 @@ fn grid_cell(
         Some(_) => paint_missing(ui, cell, palette),
         None => {}
     }
-
 }
 
 /// 缩略图请求的像素尺寸：按当前 DPI 放大到 2× 以内，避免 Retina 下发虚。
@@ -529,7 +530,11 @@ fn paint_thumbnail(painter: &egui::Painter, rect: Rect, texture: &egui::TextureH
 /// 必须在画卡片**之前**调用——交互是后注册的在上层，卡片才接得住自己那块区域的点击。
 fn selection_background(ui: &mut Ui, view: &mut ViewState) {
     let rect = ui.available_rect_before_wrap();
-    let bg = ui.interact(rect, ui.id().with("search-selection"), Sense::click_and_drag());
+    let bg = ui.interact(
+        rect,
+        ui.id().with("search-selection"),
+        Sense::click_and_drag(),
+    );
     if bg.clicked() {
         // 点空白：取消选中（和资源管理器一致）。
         view.clear_selection();
@@ -688,13 +693,19 @@ fn paint_grid_name(painter: &egui::Painter, rect: Rect, text: &str, color: Color
         overflow_character: Some('…'),
         ..Default::default()
     };
-    job.append(text, 0.0, TextFormat { font_id: font, color, ..Default::default() });
-    let galley = painter.layout_job(job);
-    painter.with_clip_rect(rect).galley(
-        egui::pos2(rect.center().x, rect.top()),
-        galley,
-        color,
+    job.append(
+        text,
+        0.0,
+        TextFormat {
+            font_id: font,
+            color,
+            ..Default::default()
+        },
     );
+    let galley = painter.layout_job(job);
+    painter
+        .with_clip_rect(rect)
+        .galley(egui::pos2(rect.center().x, rect.top()), galley, color);
 }
 
 /// 缩放相邻两列的权重。
@@ -753,7 +764,8 @@ fn paint_row(
     let painter = ui.painter();
     let mut x = rect.left() + 8.0;
     // 文件名：系统图标（取不到时回退矢量图标）+ 文本。
-    let icon_rect = Rect::from_center_size(egui::pos2(x + 16.0, rect.center().y), Vec2::splat(18.0));
+    let icon_rect =
+        Rect::from_center_size(egui::pos2(x + 16.0, rect.center().y), Vec2::splat(18.0));
     match icon {
         Some(texture) => {
             painter.image(
@@ -783,8 +795,12 @@ fn paint_row(
     );
     let needle = if service.settings().highlight {
         let q = view.submitted.trim();
-        (!q.is_empty() && !q.contains(' ') && !q.contains(':') && !q.contains('|') && !q.contains('/'))
-            .then_some(q)
+        (!q.is_empty()
+            && !q.contains(' ')
+            && !q.contains(':')
+            && !q.contains('|')
+            && !q.contains('/'))
+        .then_some(q)
     } else {
         None
     };
@@ -965,12 +981,16 @@ fn keyboard(
                 view.select_only(target);
             }
         };
-        if input.consume_key(Modifiers::NONE, Key::ArrowDown) || input.consume_key(Modifiers::SHIFT, Key::ArrowDown) {
+        if input.consume_key(Modifiers::NONE, Key::ArrowDown)
+            || input.consume_key(Modifiers::SHIFT, Key::ArrowDown)
+        {
             let target = (view.cursor + step).min(rows_count - 1);
             extend(input, view, target);
             moved = true;
         }
-        if input.consume_key(Modifiers::NONE, Key::ArrowUp) || input.consume_key(Modifiers::SHIFT, Key::ArrowUp) {
+        if input.consume_key(Modifiers::NONE, Key::ArrowUp)
+            || input.consume_key(Modifiers::SHIFT, Key::ArrowUp)
+        {
             let target = view.cursor.saturating_sub(step);
             extend(input, view, target);
             moved = true;
@@ -994,12 +1014,16 @@ fn keyboard(
             extend(input, view, target);
             moved = true;
         }
-        if input.consume_key(Modifiers::NONE, Key::PageDown) || input.consume_key(Modifiers::SHIFT, Key::PageDown) {
+        if input.consume_key(Modifiers::NONE, Key::PageDown)
+            || input.consume_key(Modifiers::SHIFT, Key::PageDown)
+        {
             let target = (view.cursor + page).min(rows_count - 1);
             extend(input, view, target);
             moved = true;
         }
-        if input.consume_key(Modifiers::NONE, Key::PageUp) || input.consume_key(Modifiers::SHIFT, Key::PageUp) {
+        if input.consume_key(Modifiers::NONE, Key::PageUp)
+            || input.consume_key(Modifiers::SHIFT, Key::PageUp)
+        {
             let target = view.cursor.saturating_sub(page);
             extend(input, view, target);
             moved = true;
@@ -1040,8 +1064,7 @@ fn keyboard(
             view.pending_scroll = Some(target_row as f32 * pitch);
         } else if view.cursor >= view.visible.1 {
             let height = ui.available_height();
-            view.pending_scroll =
-                Some((target_row as f32 * pitch - height + pitch * 2.0).max(0.0));
+            view.pending_scroll = Some((target_row as f32 * pitch - height + pitch * 2.0).max(0.0));
         }
     }
     let open = ui.input_mut(|input| {
@@ -1049,9 +1072,8 @@ fn keyboard(
             || input.consume_key(Modifiers::NONE, Key::Enter)
     });
     let reveal = ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::R));
-    let copy = ui.input_mut(|input| {
-        input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::C)
-    });
+    let copy =
+        ui.input_mut(|input| input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::C));
     if copy {
         action.copy = Some(if view.selected_count() > 1 {
             join_paths(view)
@@ -1170,18 +1192,11 @@ fn empty_state(ui: &mut Ui, view: &ViewState, service: &Service, palette: &Palet
 
     // 索引没建立时给一个主按钮（lazy_start 的首次使用）。
     if view.lifecycle == Lifecycle::Dormant && !service.read_only() {
-        let button_rect = Rect::from_center_size(
-            center + Vec2::new(0.0, 56.0),
-            Vec2::new(140.0, 26.0),
-        );
+        let button_rect =
+            Rect::from_center_size(center + Vec2::new(0.0, 56.0), Vec2::new(140.0, 26.0));
         let mut button_ui = ui.new_child(egui::UiBuilder::new().max_rect(button_rect));
-        if theme::primary_button(
-            &mut button_ui,
-            Some(Icon::Search),
-            "立即建立索引",
-            palette,
-        )
-        .clicked()
+        if theme::primary_button(&mut button_ui, Some(Icon::Search), "立即建立索引", palette)
+            .clicked()
         {
             start_indexing = true;
         }

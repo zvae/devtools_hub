@@ -105,12 +105,11 @@ pub fn show(ui: &mut Ui, view: &mut ViewState, service: &Service) -> SavedAction
                             palette.text,
                         );
                         // 删除按钮。
-                        let mut remove_ui = ui.new_child(
-                            egui::UiBuilder::new().max_rect(Rect::from_min_size(
+                        let mut remove_ui =
+                            ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(
                                 egui::pos2(rect.right() - 28.0, rect.top()),
                                 Vec2::new(28.0, 30.0),
-                            )),
-                        );
+                            )));
                         if theme::icon_button(&mut remove_ui, Icon::Trash, false, &palette)
                             .on_hover_text("删除这条保存的搜索")
                             .clicked()
@@ -124,7 +123,11 @@ pub fn show(ui: &mut Ui, view: &mut ViewState, service: &Service) -> SavedAction
                     theme::divider(ui, &palette);
                     let (rect, response) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), 28.0),
-                        if can_save { Sense::click() } else { Sense::hover() },
+                        if can_save {
+                            Sense::click()
+                        } else {
+                            Sense::hover()
+                        },
                     );
                     if can_save && response.hovered() {
                         ui.painter().rect_filled(rect, 6.0, palette.field);
@@ -137,14 +140,22 @@ pub fn show(ui: &mut Ui, view: &mut ViewState, service: &Service) -> SavedAction
                         ),
                         12.0,
                         Icon::Plus,
-                        if can_save { palette.accent } else { palette.faint },
+                        if can_save {
+                            palette.accent
+                        } else {
+                            palette.faint
+                        },
                     );
                     ui.painter().text(
                         egui::pos2(rect.left() + 26.0, rect.center().y),
                         Align2::LEFT_CENTER,
                         "保存当前搜索",
                         FontId::proportional(12.5),
-                        if can_save { palette.text } else { palette.faint },
+                        if can_save {
+                            palette.text
+                        } else {
+                            palette.faint
+                        },
                     );
                     if can_save && response.clicked() {
                         action.save = true;

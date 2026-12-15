@@ -68,7 +68,10 @@ pub fn root_key(location: &RootLocation) -> String {
 }
 
 /// 校验新根与已有根的冲突：同 volume 下相同路径为重复；互为父/子目录为嵌套（§6.3）。
-pub fn validate_new_root(new: &RootLocation, existing: &[RootLocation]) -> Result<(), RootConflict> {
+pub fn validate_new_root(
+    new: &RootLocation,
+    existing: &[RootLocation],
+) -> Result<(), RootConflict> {
     for old in existing {
         if old.volume_id != new.volume_id {
             continue;
@@ -142,7 +145,10 @@ mod tests {
     #[test]
     fn validates_duplicate_and_nested_roots() {
         let home = loc("v", "Users/me");
-        assert_eq!(validate_new_root(&home, &[home.clone()]), Err(RootConflict::Duplicate));
+        assert_eq!(
+            validate_new_root(&home, &[home.clone()]),
+            Err(RootConflict::Duplicate)
+        );
         assert_eq!(
             validate_new_root(&loc("v", "Users/me/Documents"), &[home.clone()]),
             Err(RootConflict::Nested)
@@ -158,6 +164,9 @@ mod tests {
             Err(RootConflict::Nested)
         );
         // 不同卷不冲突。
-        assert_eq!(validate_new_root(&loc("w", "Users/me"), &[loc("v", "Users/me")]), Ok(()));
+        assert_eq!(
+            validate_new_root(&loc("w", "Users/me"), &[loc("v", "Users/me")]),
+            Ok(())
+        );
     }
 }

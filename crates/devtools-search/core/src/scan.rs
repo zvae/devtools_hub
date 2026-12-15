@@ -193,7 +193,10 @@ pub fn scan_root(
 
     while let Some((dir_path, dir_node, rel)) = stack.pop() {
         if cancel.load(Ordering::Relaxed) {
-            return ScanOutcome { stats, cancelled: true };
+            return ScanOutcome {
+                stats,
+                cancelled: true,
+            };
         }
         entries.clear();
         if source.list_dir(&dir_path, &mut entries).is_err() {
@@ -235,7 +238,10 @@ pub fn scan_root(
     }
     index.commit();
     index.reclaim_unused_capacity();
-    ScanOutcome { stats, cancelled: false }
+    ScanOutcome {
+        stats,
+        cancelled: false,
+    }
 }
 
 /// `.app` 包名（大小写不敏感；§7.3）。

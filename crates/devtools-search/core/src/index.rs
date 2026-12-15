@@ -415,7 +415,9 @@ impl RootIndex {
             "列长度必须与节点数一致"
         );
         self.next_node += 1;
-        self.columns.parent.push(parent.map_or(PARENT_NONE, |p| p.0));
+        self.columns
+            .parent
+            .push(parent.map_or(PARENT_NONE, |p| p.0));
         self.columns.name.push(self.names.intern(name).0);
         self.columns.kind.push(kind as u8);
         self.columns.status.push(NodeStatus::Live as u8);
@@ -893,7 +895,15 @@ mod tests {
     fn sample() -> RootIndex {
         let mut index = RootIndex::new(RootId(0));
         let root = index.insert(None, os("root"), NodeKind::Dir, NodeMeta::default());
-        index.insert(Some(root), os("b.txt"), NodeKind::File, NodeMeta { size: Some(10), ..Default::default() });
+        index.insert(
+            Some(root),
+            os("b.txt"),
+            NodeKind::File,
+            NodeMeta {
+                size: Some(10),
+                ..Default::default()
+            },
+        );
         let docs = index.insert(Some(root), os("docs"), NodeKind::Dir, NodeMeta::default());
         index.insert(Some(docs), os("a.md"), NodeKind::File, NodeMeta::default());
         index.insert(Some(docs), os("B.md"), NodeKind::File, NodeMeta::default());
@@ -915,8 +925,21 @@ mod tests {
             .collect();
         assert_eq!(names, ["a", "b.txt", "docs"]);
         // rank：root=0, a=1, c.log=2, b.txt=3, docs=4, a.md=5, B.md=6。
-        let find = |name: &str| (0..index.len()).map(NodeId).find(|&n| index.raw_name_str(n) == Some(name)).unwrap();
-        let expected = [("root", 0u32), ("a", 1), ("c.log", 2), ("b.txt", 3), ("docs", 4), ("a.md", 5), ("B.md", 6)];
+        let find = |name: &str| {
+            (0..index.len())
+                .map(NodeId)
+                .find(|&n| index.raw_name_str(n) == Some(name))
+                .unwrap()
+        };
+        let expected = [
+            ("root", 0u32),
+            ("a", 1),
+            ("c.log", 2),
+            ("b.txt", 3),
+            ("docs", 4),
+            ("a.md", 5),
+            ("B.md", 6),
+        ];
         for (name, rank) in expected {
             assert_eq!(index.rank_of(find(name)), rank, "{name} 的 rank");
         }
@@ -988,14 +1011,24 @@ mod tests {
         );
         assert!(after < before);
         assert_eq!(index.len(), 150_001);
-        index.insert(Some(root), os("new-image.png"), NodeKind::File, NodeMeta::default());
+        index.insert(
+            Some(root),
+            os("new-image.png"),
+            NodeKind::File,
+            NodeMeta::default(),
+        );
         assert_eq!(allocated_bytes(&index), after, "新增文件应使用预留空间");
     }
 
     #[test]
     fn descendant_test_via_euler_intervals() {
         let index = sample();
-        let find = |name: &str| (0..index.len()).map(NodeId).find(|&n| index.raw_name_str(n) == Some(name)).unwrap();
+        let find = |name: &str| {
+            (0..index.len())
+                .map(NodeId)
+                .find(|&n| index.raw_name_str(n) == Some(name))
+                .unwrap()
+        };
         let docs = find("docs");
         let a_md = find("a.md");
         let b_txt = find("b.txt");
@@ -1008,7 +1041,12 @@ mod tests {
     fn node_statuses_are_independent() {
         let mut index = sample();
         let b = index.root_node().unwrap();
-        let b_txt = index.children(b).iter().find(|n| index.raw_name_str(**n) == Some("b.txt")).copied().unwrap();
+        let b_txt = index
+            .children(b)
+            .iter()
+            .find(|n| index.raw_name_str(**n) == Some("b.txt"))
+            .copied()
+            .unwrap();
         // 排除：可恢复，ID 不变。
         index.set_excluded(b_txt, true);
         assert_eq!(index.status(b_txt), NodeStatus::Excluded);
@@ -1022,7 +1060,10 @@ mod tests {
         assert_eq!(index.len(), before);
         assert!(index.stale_ratio() > 0.0);
         // pending_remove → deleted。
-        let a_md = (0..index.len()).map(NodeId).find(|&n| index.raw_name_str(n) == Some("a.md")).unwrap();
+        let a_md = (0..index.len())
+            .map(NodeId)
+            .find(|&n| index.raw_name_str(n) == Some("a.md"))
+            .unwrap();
         index.mark_pending_remove(a_md);
         assert_eq!(index.status(a_md), NodeStatus::PendingRemove);
         index.flush_pending_remove();
@@ -1034,7 +1075,12 @@ mod tests {
         let mut index = RootIndex::new(RootId(0));
         let root = index.insert(None, os("根目录"), NodeKind::Dir, NodeMeta::default());
         let nfc_name = index.insert(Some(root), os("已NFC"), NodeKind::File, NodeMeta::default());
-        let mixed = index.insert(Some(root), os("MiXeD.CsV"), NodeKind::File, NodeMeta::default());
+        let mixed = index.insert(
+            Some(root),
+            os("MiXeD.CsV"),
+            NodeKind::File,
+            NodeMeta::default(),
+        );
         index.commit();
         // CJK：raw == nfc == lower，只有 raw 一份。
         assert_eq!(index.match_text(nfc_name, true), Some("已NFC"));
@@ -1056,13 +1102,17 @@ mod tests {
         let a_md = index.child_by_name(docs, os("A.MD")).unwrap();
         assert_eq!(index.raw_name_str(a_md), Some("a.md"));
         // 按路径查找。
-        assert_eq!(
-            index.node_at_path(&[os("docs"), os("a.md")]),
-            Some(a_md)
-        );
+        assert_eq!(index.node_at_path(&[os("docs"), os("a.md")]), Some(a_md));
         assert_eq!(index.node_at_path(&[os("nope")]), None);
         // 更新元数据。
-        index.update_meta(a_md, NodeMeta { size: Some(99), mtime: Some(7), btime: None });
+        index.update_meta(
+            a_md,
+            NodeMeta {
+                size: Some(99),
+                mtime: Some(7),
+                btime: None,
+            },
+        );
         assert_eq!(index.meta(a_md).size, Some(99));
         // 删除子树：标记后不可见，节点数不变。
         let before = index.len();
@@ -1082,7 +1132,12 @@ mod tests {
         assert!(index.names.lookup(b"a.md").is_none());
         assert!(index.names.lookup(b"B.md").is_none());
         // 压缩后还能继续插入。
-        let fresh = index.insert(Some(root), os("new.txt"), NodeKind::File, NodeMeta::default());
+        let fresh = index.insert(
+            Some(root),
+            os("new.txt"),
+            NodeKind::File,
+            NodeMeta::default(),
+        );
         index.commit();
         assert_eq!(index.raw_name_str(fresh), Some("new.txt"));
         // 没有墓碑时压缩返回 false。
@@ -1093,8 +1148,18 @@ mod tests {
     fn same_name_shares_one_arena_entry() {
         let mut index = RootIndex::new(RootId(0));
         let root = index.insert(None, os("r"), NodeKind::Dir, NodeMeta::default());
-        index.insert(Some(root), os("dup.txt"), NodeKind::File, NodeMeta::default());
-        index.insert(Some(root), os("dup.txt"), NodeKind::File, NodeMeta::default());
+        index.insert(
+            Some(root),
+            os("dup.txt"),
+            NodeKind::File,
+            NodeMeta::default(),
+        );
+        index.insert(
+            Some(root),
+            os("dup.txt"),
+            NodeKind::File,
+            NodeMeta::default(),
+        );
         index.commit();
         assert_eq!(index.names.entries.len(), 2);
     }

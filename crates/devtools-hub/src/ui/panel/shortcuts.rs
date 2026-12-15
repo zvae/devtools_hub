@@ -47,6 +47,9 @@ impl HubApp {
                 preview = input.consume_key(Modifiers::COMMAND, Key::Y)
                     || (query_empty && input.consume_key(Modifiers::NONE, Key::Space));
             }
+            if input.consume_key(Modifiers::COMMAND, Key::Backslash) {
+                actions.push(Action::ToggleLayout);
+            }
             if input.consume_key(Modifiers::COMMAND, Key::Comma) {
                 actions.push(Action::OpenSettings);
             }

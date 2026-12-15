@@ -180,10 +180,9 @@ fn scans_indexes_searches_and_loads_rows() {
     assert_eq!(names(&rows), ["alpha.txt"]);
     // 路径按父链拼出来（完整路径可用于打开/显示；根路径已规范化为 /private/var/…，
     // Windows 上还要去掉 canonicalize 加的 `\\?\`）。
-    let expected = devtools_search::platform::fs::simplify(
-        std::fs::canonicalize(fixture.path()).unwrap(),
-    )
-    .join("alpha.txt");
+    let expected =
+        devtools_search::platform::fs::simplify(std::fs::canonicalize(fixture.path()).unwrap())
+            .join("alpha.txt");
     assert_eq!(rows[0].path, expected.to_string_lossy());
     assert!(
         !rows[0].path.starts_with(r"\\?\"),
@@ -272,8 +271,8 @@ fn restart_replays_windows_usn_changes_from_persisted_checkpoint() {
 
 #[cfg(any(target_os = "macos", windows))]
 fn restart_replays_file_changes(journal: &str) {
-    use devtools_search_core::snapshot::SnapshotStore;
     use devtools_search_core::root_key;
+    use devtools_search_core::snapshot::SnapshotStore;
 
     let root = fixture();
     let data = tempfile::tempdir().unwrap();
@@ -281,16 +280,25 @@ fn restart_replays_file_changes(journal: &str) {
     let key = root_key(&settings.roots[0].location);
     let store = SnapshotStore::new(data.path().join("search/snapshots"));
     let mut first = Service::new(data.path(), Arc::new(FakeHost::default()));
-    first.handle(Command::ApplySettings { draft: Box::new(settings) });
+    first.handle(Command::ApplySettings {
+        draft: Box::new(settings),
+    });
     wait_ready(&mut first);
     let saved = store.load_latest(&key).unwrap().unwrap();
-    assert!(saved.checkpoint.last_event_id > 0, "全扫应保存 {journal} 检查点");
+    assert!(
+        saved.checkpoint.last_event_id > 0,
+        "全扫应保存 {journal} 检查点"
+    );
     #[cfg(windows)]
     assert!(saved.checkpoint.stream_id.starts_with("ntfs-usn-v1:"));
     first.shutdown();
     drop(first);
 
-    std::fs::rename(root.path().join("beta.PDF"), root.path().join("renamed.PDF")).unwrap();
+    std::fs::rename(
+        root.path().join("beta.PDF"),
+        root.path().join("renamed.PDF"),
+    )
+    .unwrap();
     std::fs::rename(root.path().join("sub"), root.path().join("moved")).unwrap();
     std::fs::write(root.path().join("moved/new.txt"), "new while closed").unwrap();
     std::fs::write(root.path().join("alpha.txt"), "updated while closed").unwrap();
@@ -306,7 +314,10 @@ fn restart_replays_file_changes(journal: &str) {
     assert_eq!(search(&mut next, "alpha")[0].size, Some(20));
     let updated = store.load_latest(&key).unwrap().unwrap();
     assert!(updated.checkpoint.last_event_id >= saved.checkpoint.last_event_id);
-    assert!(updated.index.revision() > saved.index.revision(), "应增量更新快照，整根扫描会重置修订号");
+    assert!(
+        updated.index.revision() > saved.index.revision(),
+        "应增量更新快照，整根扫描会重置修订号"
+    );
     std::fs::write(root.path().join("after-replay.log"), "live").unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while search(&mut next, "after-replay").is_empty() {
@@ -318,12 +329,23 @@ fn restart_replays_file_changes(journal: &str) {
 
     let mut invalid = updated.checkpoint.clone();
     invalid.stream_id = "另一个卷的日志".into();
-    store.save(&key, &updated.index, &updated.identity, updated.config_fingerprint, &invalid).unwrap();
+    store
+        .save(
+            &key,
+            &updated.index,
+            &updated.identity,
+            updated.config_fingerprint,
+            &invalid,
+        )
+        .unwrap();
     std::fs::write(root.path().join("needs-scan.log"), "fallback").unwrap();
     let mut fallback = Service::new(data.path(), Arc::new(FakeHost::default()));
     fallback.handle(Command::WarmUp);
     wait_ready(&mut fallback);
-    assert_eq!(names(&search(&mut fallback, "needs-scan")), ["needs-scan.log"]);
+    assert_eq!(
+        names(&search(&mut fallback, "needs-scan")),
+        ["needs-scan.log"]
+    );
     let rebuilt = store.load_latest(&key).unwrap().unwrap();
     assert_eq!(rebuilt.index.revision(), 1);
     assert_ne!(rebuilt.checkpoint.stream_id, invalid.stream_id);

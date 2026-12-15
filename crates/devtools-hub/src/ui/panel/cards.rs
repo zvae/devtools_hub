@@ -7,6 +7,7 @@ use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Ui, Vec2};
 
 use super::{Action, Filter};
 use crate::keys;
+use crate::settings::PanelMode;
 use crate::ui::code_text;
 use crate::ui::fonts;
 use crate::ui::glass;
@@ -123,14 +124,49 @@ impl HubApp {
             ui.allocate_exact_size(Vec2::new(ui.available_width(), CARD_HEIGHT), Sense::click());
         // 左右留白放在卡片内部，浮动滚动条落在右侧空白里。
         let rect = row.shrink2(Vec2::new(SIDE, 0.0));
-        if response.clicked() || response.secondary_clicked() {
+        let preview_button = (self.settings.panel_mode == PanelMode::Compact).then(|| {
+            let button_rect = Rect::from_center_size(
+                egui::pos2(rect.right() - 18.0, rect.center().y),
+                Vec2::splat(28.0),
+            );
+            let button = ui.interact(
+                button_rect,
+                ui.id().with(("preview", item.id)),
+                Sense::click(),
+            );
+            button.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "预览")
+            });
+            button
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(format!(
+                    "预览  {} / {}",
+                    keys::SPACE,
+                    keys::shortcut(&[keys::COMMAND, "Y"])
+                ))
+        });
+        let preview_clicked = preview_button
+            .as_ref()
+            .is_some_and(|button| button.clicked());
+        let secondary_clicked = response.secondary_clicked()
+            || preview_button
+                .as_ref()
+                .is_some_and(|button| button.secondary_clicked());
+        if response.clicked() || secondary_clicked || preview_clicked {
             self.panel.selected = index;
         }
-        if response.secondary_clicked() {
+        if secondary_clicked {
             actions.push(Action::ItemMenu(item.id));
         }
-        if response.double_clicked() {
+        // 子按钮只打开预览，不能同时触发卡片的双击粘贴。
+        let on_preview_button = preview_button
+            .as_ref()
+            .is_some_and(|button| button.contains_pointer());
+        if response.double_clicked() && !on_preview_button {
             actions.push(Action::Paste(item.id, PasteMode::Original));
+        }
+        if preview_clicked {
+            actions.push(Action::TogglePreview);
         }
         let selected = index == self.panel.selected;
         let painter = ui.painter_at(row);
@@ -155,6 +191,23 @@ impl HubApp {
             ));
         }
 
+        if let Some(button) = &preview_button {
+            if button.hovered() {
+                painter.rect_filled(button.rect, style::CAPSULE, palette.field);
+            }
+            icons::paint_centered(
+                &painter,
+                button.rect,
+                15.0,
+                Icon::ChevronRight,
+                if button.hovered() {
+                    palette.accent
+                } else {
+                    palette.weak
+                },
+            );
+        }
+
         // 左侧：来源应用图标；没有图标时显示类型徽标。
         let icon_rect = Rect::from_center_size(
             egui::pos2(rect.left() + 28.0, rect.center().y),
@@ -175,7 +228,7 @@ impl HubApp {
         }
 
         // 右侧：时间、收藏标记、快捷键。
-        let right = rect.right() - 12.0;
+        let right = rect.right() - 12.0 - if preview_button.is_some() { 28.0 } else { 0.0 };
         let time = painter.text(
             egui::pos2(right, rect.top() + 10.0),
             Align2::RIGHT_TOP,
@@ -205,6 +258,42 @@ impl HubApp {
             egui::pos2(icon_rect.right() + 12.0, rect.top() + 10.0),
             egui::pos2(right - 44.0, rect.bottom() - 10.0),
         );
+        if let Some(smart) = self.smart.get(&self.store, item) {
+            let color = if item.kind == ContentKind::Link {
+                palette.accent
+            } else {
+                palette.text
+            };
+            if let Some([r, g, b, a]) = smart.color() {
+                let swatch = Rect::from_center_size(
+                    egui::pos2(content.left() + 11.0, content.center().y),
+                    Vec2::splat(22.0),
+                );
+                painter.rect_filled(
+                    swatch,
+                    style::SMALL_RADIUS,
+                    Color32::from_rgba_unmultiplied(r, g, b, a),
+                );
+                painter.rect_stroke(
+                    swatch,
+                    style::SMALL_RADIUS,
+                    Stroke::new(1.0, palette.card_stroke),
+                    egui::StrokeKind::Inside,
+                );
+                painter.text(
+                    egui::pos2(swatch.right() + 8.0, content.center().y),
+                    Align2::LEFT_CENTER,
+                    smart.card_text(),
+                    FontId::monospace(13.0),
+                    color,
+                );
+            } else {
+                let galley = wrapped(ui, smart.card_text(), 13.5, color, content.width(), 2);
+                let pos = egui::pos2(content.left(), content.center().y - galley.size().y / 2.0);
+                painter.galley(pos, galley, color);
+            }
+            return;
+        }
         match item.kind {
             ContentKind::Image => {
                 let texture = item

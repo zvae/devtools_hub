@@ -68,7 +68,10 @@ enum Token {
     Or,
     Not,
     /// 一个词（过滤器的值可能带空格，词法阶段已并入）。
-    Word { value: String, quoted: bool },
+    Word {
+        value: String,
+        quoted: bool,
+    },
 }
 
 /// 已知的过滤器前缀（`值` 跟在 `:` 后面）。
@@ -110,12 +113,18 @@ fn tokenize(query: &str) -> Result<Vec<Token>, ParseError> {
             '"' => {
                 // 引号短语：保留空格，不解释通配符。
                 let (value, next) = read_quoted(&chars, i);
-                tokens.push(Token::Word { value, quoted: true });
+                tokens.push(Token::Word {
+                    value,
+                    quoted: true,
+                });
                 i = next;
             }
             _ => {
                 let (word, next) = read_word(&chars, i);
-                tokens.push(Token::Word { value: word, quoted: false });
+                tokens.push(Token::Word {
+                    value: word,
+                    quoted: false,
+                });
                 i = next;
             }
         }
@@ -239,7 +248,10 @@ fn term_from_word(word: &str, quoted: bool) -> Result<Term, ParseError> {
     if quoted {
         // 引号短语：剥掉引号，按字面子串（保留空格、不解释通配符）。
         let value = word.trim_matches('"');
-        return Ok(Term::Name { pattern: value.to_string(), wildcards: false });
+        return Ok(Term::Name {
+            pattern: value.to_string(),
+            wildcards: false,
+        });
     }
     // 过滤器前缀（不区分大小写）。
     let lower = word.to_ascii_lowercase();
@@ -261,7 +273,10 @@ fn term_from_word(word: &str, quoted: bool) -> Result<Term, ParseError> {
     }
     // 名字词（含通配符时为整名通配符匹配）。
     let wildcards = word.contains('*') || word.contains('?');
-    Ok(Term::Name { pattern: word.to_string(), wildcards })
+    Ok(Term::Name {
+        pattern: word.to_string(),
+        wildcards,
+    })
 }
 
 fn filter_term(name: &str, value: &str) -> Result<Term, ParseError> {
@@ -273,7 +288,9 @@ fn filter_term(name: &str, value: &str) -> Result<Term, ParseError> {
                 .filter(|e| !e.is_empty())
                 .collect();
             if exts.is_empty() {
-                return Err(ParseError::Syntax("ext: 需要至少一个扩展名，如 ext:pdf;txt".into()));
+                return Err(ParseError::Syntax(
+                    "ext: 需要至少一个扩展名，如 ext:pdf;txt".into(),
+                ));
             }
             Ok(Term::Ext(exts))
         }
@@ -332,7 +349,10 @@ pub(crate) fn parse_size(value: &str) -> Result<SizeFilter, ParseError> {
     if let Some(pos) = value[1..].find('-').map(|p| p + 1) {
         let (a, b) = value.split_at(pos);
         let b = &b[1..];
-        return Ok(SizeFilter::Range(parse_size_value(a)?, parse_size_value(b)?));
+        return Ok(SizeFilter::Range(
+            parse_size_value(a)?,
+            parse_size_value(b)?,
+        ));
     }
     Ok(SizeFilter::Exact(parse_size_value(value)?))
 }

@@ -178,7 +178,11 @@ fn main() -> anyhow::Result<()> {
     let shared = shared::Shared::new(&settings);
     let monitor_store =
         devtools_clipboard::Store::open(&data_dir).context("打开剪贴板数据库失败")?;
-    shared.shutdown.track(monitor::spawn(shared.clone(), monitor_store, args.pasteboard.clone()));
+    shared.shutdown.track(monitor::spawn(
+        shared.clone(),
+        monitor_store,
+        args.pasteboard.clone(),
+    ));
     update::spawn(shared.clone());
     #[cfg(windows)]
     let session_listener = {
@@ -188,14 +192,20 @@ fn main() -> anyhow::Result<()> {
             if !shared.shutdown.wait_finished(shutdown::SESSION_WAIT) {
                 tracing::warn!("系统退出等待清理超时，交还系统处理");
             }
-        }).inspect_err(|error| tracing::error!("无法监听系统关机和注销：{error}")).ok()
+        })
+        .inspect_err(|error| tracing::error!("无法监听系统关机和注销：{error}"))
+        .ok()
     };
 
     let viewport = egui::ViewportBuilder::default()
         .with_title("DevTools Hub")
-        .with_inner_size(settings.window_size)
+        .with_inner_size(settings.panel_size())
         // 同一个窗口也用作鼠标中键快捷面板，最小尺寸要容得下它。
-        .with_min_inner_size([240.0, 120.0])
+        .with_min_inner_size(if settings.panel_mode == settings::PanelMode::Split {
+            [600.0, 360.0]
+        } else {
+            [240.0, 120.0]
+        })
         .with_decorations(false)
         .with_resizable(true)
         .with_visible(false)
@@ -255,7 +265,9 @@ fn main() -> anyhow::Result<()> {
     if !shared.shutdown.wait_finished(Duration::ZERO) {
         shared.shutdown.request(false);
         update::shutdown(&shared);
-        let remaining = shared.shutdown.join_until(Instant::now() + shutdown::CLEANUP_BUDGET);
+        let remaining = shared
+            .shutdown
+            .join_until(Instant::now() + shutdown::CLEANUP_BUDGET);
         if !remaining.is_empty() {
             tracing::warn!("退出时仍有后台任务：{remaining:?}");
         }

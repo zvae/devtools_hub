@@ -60,13 +60,15 @@ pub fn labeled_button(
 }
 
 /// 主按钮：强调色底、白字（首次引导、空态里的“开始建立索引”等）。
-pub fn primary_button(
-    ui: &mut Ui,
-    icon: Option<Icon>,
-    label: &str,
-    palette: &Palette,
-) -> Response {
-    button(ui, icon, label, ButtonKind::Primary, ui.is_enabled(), palette)
+pub fn primary_button(ui: &mut Ui, icon: Option<Icon>, label: &str, palette: &Palette) -> Response {
+    button(
+        ui,
+        icon,
+        label,
+        ButtonKind::Primary,
+        ui.is_enabled(),
+        palette,
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -147,11 +149,7 @@ fn button(
 ///
 /// `ui.horizontal` 的初始高度是 `interact_size.y`，先放进去的控件按这个高度居中，
 /// 后放进去的更高控件会把行撑高，两者的中线就错开了；固定行高可以避免这种错位。
-pub fn centered_row<R>(
-    ui: &mut Ui,
-    height: f32,
-    add_contents: impl FnOnce(&mut Ui) -> R,
-) -> R {
+pub fn centered_row<R>(ui: &mut Ui, height: f32, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), height),
         Layout::left_to_right(Align::Center),

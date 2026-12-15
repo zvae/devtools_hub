@@ -6,8 +6,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use devtools_search_core::{FileKind, NodeKind, ResultId, RootId, SortColumn, SortDir};
 use devtools_search_core::volumes::RootState;
+use devtools_search_core::{FileKind, NodeKind, ResultId, RootId, SortColumn, SortDir};
 
 use crate::settings::{ResultView, SearchSettings, SearchWindowMode};
 
@@ -72,32 +72,58 @@ pub enum Command {
         scope: Option<PathBuf>,
     },
     /// 取一屏的行数据（128 行一批）。
-    LoadRows { start: u32, count: u32 },
+    LoadRows {
+        start: u32,
+        count: u32,
+    },
     /// 切换排序。
-    SetSort { column: SortColumn, dir: SortDir },
+    SetSort {
+        column: SortColumn,
+        dir: SortDir,
+    },
     /// 切换结果区视图（图标 / 详情），只影响绘制，不重跑查询。
-    SetView { view: ResultView },
+    SetView {
+        view: ResultView,
+    },
     /// 切换类型筛选：作为查询条件 AND 进当前查询，因此需要重跑。
-    SetKind { kind: FileKind },
+    SetKind {
+        kind: FileKind,
+    },
     /// 提交设置草稿（Service 校验后原子保存并应用）。
-    ApplySettings { draft: Box<SearchSettings> },
+    ApplySettings {
+        draft: Box<SearchSettings>,
+    },
     /// 添加索引根（走原生选择对话框）。
     PickFolder,
     /// 选择"在目录中搜索"的范围（走原生选择对话框）。
     PickScope,
-    RemoveRoot { root: RootId },
-    RebuildRoot { root: RootId },
+    RemoveRoot {
+        root: RootId,
+    },
+    RebuildRoot {
+        root: RootId,
+    },
     RebuildAll,
-    Open { path: PathBuf },
-    Reveal { path: PathBuf },
+    Open {
+        path: PathBuf,
+    },
+    Reveal {
+        path: PathBuf,
+    },
     PauseIndex,
     ResumeIndex,
     ClearCache,
     ClearHistory,
-    RememberSize { size: [f32; 2] },
+    RememberSize {
+        size: [f32; 2],
+    },
     /// 搜索页显示/隐藏（`continue_when_hidden` 决定隐藏时是否继续建索引）。
-    VisibilityChanged { visible: bool },
-    SetMode { mode: SearchWindowMode },
+    VisibilityChanged {
+        visible: bool,
+    },
+    SetMode {
+        mode: SearchWindowMode,
+    },
     Shutdown,
 }
 
@@ -117,7 +143,11 @@ pub enum Event {
     /// 查询完成。
     SearchDone(SearchResult),
     /// 一屏行数据；代际对应当前显示的结果集，用来丢弃后台迟到的旧响应。
-    Rows { generation: u64, start: u32, rows: Vec<RowData> },
+    Rows {
+        generation: u64,
+        start: u32,
+        rows: Vec<RowData>,
+    },
     /// 对应根的索引版本有变化，已缓存的行需要重读。
     RowsInvalidated { roots: Vec<RootId> },
     /// 结果集失效（revision 变化但不需要重跑查询，§7.7）。

@@ -95,7 +95,11 @@ pub fn show(ui: &mut Ui, read_only: bool) -> Option<PermAction> {
     let secondary = "稍后";
     let primary_w = ui
         .painter()
-        .layout_no_wrap(primary.to_string(), egui::FontId::proportional(12.5), palette.text)
+        .layout_no_wrap(
+            primary.to_string(),
+            egui::FontId::proportional(12.5),
+            palette.text,
+        )
         .size()
         .x
         + 40.0;

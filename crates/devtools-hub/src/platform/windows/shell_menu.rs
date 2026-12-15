@@ -17,7 +17,7 @@ use windows::core::{PCSTR, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, POINT};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::Shell::{
-    IContextMenu, IShellItem, SHCreateItemFromParsingName, BHID_SFUIObject, CMF_NORMAL,
+    BHID_SFUIObject, IContextMenu, IShellItem, SHCreateItemFromParsingName, CMF_NORMAL,
     CMINVOKECOMMANDINFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -72,9 +72,27 @@ pub fn show_for_path(path: &Path) -> MenuChoice {
         }
         // 固定项插到最前面（`MF_BYPOSITION` 按位置算，后面的项依次下移），再补一条分隔线。
         // 插入失败也不影响：菜单还是 shell 那份，只是少了顶部三项。
-        let _ = InsertMenuW(menu, 0, MF_BYPOSITION | MF_STRING, OWN_OPEN, PCWSTR(open_text.as_ptr()));
-        let _ = InsertMenuW(menu, 1, MF_BYPOSITION | MF_STRING, OWN_REVEAL, PCWSTR(reveal_text.as_ptr()));
-        let _ = InsertMenuW(menu, 2, MF_BYPOSITION | MF_STRING, OWN_COPY, PCWSTR(copy_text.as_ptr()));
+        let _ = InsertMenuW(
+            menu,
+            0,
+            MF_BYPOSITION | MF_STRING,
+            OWN_OPEN,
+            PCWSTR(open_text.as_ptr()),
+        );
+        let _ = InsertMenuW(
+            menu,
+            1,
+            MF_BYPOSITION | MF_STRING,
+            OWN_REVEAL,
+            PCWSTR(reveal_text.as_ptr()),
+        );
+        let _ = InsertMenuW(
+            menu,
+            2,
+            MF_BYPOSITION | MF_STRING,
+            OWN_COPY,
+            PCWSTR(copy_text.as_ptr()),
+        );
         let _ = InsertMenuW(menu, 3, MF_BYPOSITION | MF_SEPARATOR, 0, PCWSTR::null());
 
         let mut point = POINT::default();
@@ -145,10 +163,19 @@ mod tests {
                 .QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_NORMAL)
                 .unwrap();
             let shell_items = GetMenuItemCount(Some(menu));
-            assert!(shell_items > 2, "系统菜单至少要有「打开」「属性」这些东西：{shell_items}");
+            assert!(
+                shell_items > 2,
+                "系统菜单至少要有「打开」「属性」这些东西：{shell_items}"
+            );
 
             let open_text = wide("打开");
-            let _ = InsertMenuW(menu, 0, MF_BYPOSITION | MF_STRING, OWN_OPEN, PCWSTR(open_text.as_ptr()));
+            let _ = InsertMenuW(
+                menu,
+                0,
+                MF_BYPOSITION | MF_STRING,
+                OWN_OPEN,
+                PCWSTR(open_text.as_ptr()),
+            );
             let count = GetMenuItemCount(Some(menu));
             assert_eq!(count, shell_items + 1, "插入固定项后菜单项数应加一");
 

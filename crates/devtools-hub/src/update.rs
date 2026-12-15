@@ -169,7 +169,9 @@ pub fn check_now(shared: &Arc<Shared>) {
         return;
     }
     let worker_shared = shared.clone();
-    shared.shutdown.track(std::thread::spawn(move || check(&worker_shared, true)));
+    shared
+        .shutdown
+        .track(std::thread::spawn(move || check(&worker_shared, true)));
 }
 
 /// 检查一次更新（已经在检查时直接返回）。`manual` 为 true 时失败原因会显示给用户。

@@ -93,7 +93,9 @@ fn run(shared: &Shared, mut store: Store, pasteboard_name: Option<&str>) {
             .poll_interval_ms
             .load(Ordering::Relaxed)
             .clamp(50, 5_000);
-        shared.shutdown.wait_requested(Duration::from_millis(interval));
+        shared
+            .shutdown
+            .wait_requested(Duration::from_millis(interval));
     }
 }
 

@@ -64,6 +64,7 @@ impl HubApp {
             },
         ];
         if item.kind == ContentKind::Image {
+            entries.push(Entry::item("提取文字", Action::Ocr(id)));
             entries.push(Entry::item("贴到屏幕", Action::PinImage(id)));
         }
         if item.kind == ContentKind::Files {

@@ -34,17 +34,18 @@ pub fn file_icon_rgba(path: &Path, size: u32) -> Option<(u32, u32, Vec<u8>)> {
     autoreleasepool(|_| {
         let workspace = NSWorkspace::sharedWorkspace();
         let image = workspace.iconForFile(&path);
-        let mut rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(size as f64, size as f64));
+        let mut rect = NSRect::new(
+            NSPoint::new(0.0, 0.0),
+            NSSize::new(size as f64, size as f64),
+        );
         // SAFETY: rect 指向有效的栈变量；不传上下文和 hints 时系统选用最接近该尺寸的表示。
         let cg_image =
             unsafe { image.CGImageForProposedRect_context_hints(&mut rect, None, None) }?;
-        let decoded = image::load_from_memory(&cg_image_png(&cg_image)?).ok()?.into_rgba8();
-        let resized = image::imageops::resize(
-            &decoded,
-            size,
-            size,
-            image::imageops::FilterType::Lanczos3,
-        );
+        let decoded = image::load_from_memory(&cg_image_png(&cg_image)?)
+            .ok()?
+            .into_rgba8();
+        let resized =
+            image::imageops::resize(&decoded, size, size, image::imageops::FilterType::Lanczos3);
         Some((size, size, resized.into_raw()))
     })
 }

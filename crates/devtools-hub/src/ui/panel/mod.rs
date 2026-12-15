@@ -17,14 +17,15 @@ mod menus;
 mod preview;
 pub(super) mod query;
 mod shortcuts;
+pub(super) mod smart_preview;
 
 use devtools_clipboard::{ClipItem, ClipList, ContentKind, KindFilter, FAVORITES_LIST_ID};
-use egui::{Frame, Rect, Ui, Vec2};
+use egui::{Frame, Rect, RichText, Ui, Vec2};
 
 use super::native_menu::{Entry, NativeMenu};
 use super::{HubApp, PasteMode};
-use crate::platform::{keyboard, workspace};
-use crate::settings::{Settings, Tab};
+use crate::platform::{keyboard, panel as native_panel, workspace};
+use crate::settings::{PanelMode, Settings, Tab};
 use crate::update;
 
 pub(super) use menus::tab_menu;
@@ -236,6 +237,8 @@ pub(super) enum Action {
         name: String,
         add_item: Option<i64>,
     },
+    /// 切换紧凑列表与双栏预览布局。
+    ToggleLayout,
     /// 打开 / 关闭选中条目的大预览。
     TogglePreview,
     /// 暂停 / 恢复记录剪贴板。
@@ -259,6 +262,8 @@ pub(super) enum Action {
     OpenUrl(String),
     /// 在文件管理器中显示文件，然后收起面板。
     Reveal(String),
+    /// 从历史图片条目提取文字。
+    Ocr(i64),
     /// 把图片条目贴到屏幕上（贴图），然后收起面板。
     PinImage(i64),
     /// 请求辅助功能权限并打开系统设置。
@@ -289,22 +294,66 @@ impl HubApp {
         // 顶部栏、底部栏浮在列表上面：列表占满整个窗口，上下留出两个栏的高度（上一帧量出来的）。
         let (top, bottom) = (self.panel.header_height, self.panel.footer_height);
         let mut list = None;
-        egui::CentralPanel::default()
-            .frame(Frame::NONE)
-            .show(ui, |ui| {
-                if self.panel.preview_open && !self.panel.items.is_empty() {
+        if self.settings.panel_mode == PanelMode::Split {
+            egui::CentralPanel::default()
+                .frame(Frame::NONE)
+                .show(ui, |ui| {
                     let inner = Rect::from_min_max(
                         window.min + Vec2::new(0.0, top),
                         window.max - Vec2::new(0.0, bottom),
                     );
                     ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-                        self.preview_ui(ui, &palette, &mut actions)
+                        ui.set_clip_rect(ui.clip_rect().intersect(inner));
+                        let layer = ui.layer_id();
+                        let start = super::glass::Source::shape_count(ui.ctx(), layer);
+                        // 右栏至少保留 340 点，最小窗口下也能显示元信息和操作按钮。
+                        let max = (inner.width() - 340.0).clamp(240.0, 420.0);
+                        egui::Panel::left("split-list")
+                            .frame(Frame::NONE)
+                            .default_size((inner.width() * 0.43).clamp(240.0, max))
+                            .size_range(240.0..=max)
+                            .resizable(true)
+                            .show(ui, |ui| {
+                                self.card_list(ui, &palette, &mut actions, 0.0, 0.0);
+                            });
+                        egui::CentralPanel::default()
+                            .frame(Frame::NONE)
+                            .show(ui, |ui| {
+                                if self.panel.items.is_empty() {
+                                    ui.add_space((ui.available_height() * 0.28).max(0.0));
+                                    ui.vertical_centered(|ui| {
+                                        ui.label(
+                                            RichText::new("没有可预览的条目").color(palette.weak),
+                                        );
+                                    });
+                                } else {
+                                    self.preview_ui(ui, &palette, &mut actions);
+                                }
+                            });
+                        list = Some(super::glass::Source {
+                            layer,
+                            shapes: start..super::glass::Source::shape_count(ui.ctx(), layer),
+                        });
                     });
-                } else {
-                    self.panel.preview_open = false;
-                    list = self.card_list(ui, &palette, &mut actions, top, bottom);
-                }
-            });
+                });
+        } else {
+            egui::CentralPanel::default()
+                .frame(Frame::NONE)
+                .show(ui, |ui| {
+                    if self.panel.preview_open && !self.panel.items.is_empty() {
+                        let inner = Rect::from_min_max(
+                            window.min + Vec2::new(0.0, top),
+                            window.max - Vec2::new(0.0, bottom),
+                        );
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+                            self.preview_ui(ui, &palette, &mut actions)
+                        });
+                    } else {
+                        self.panel.preview_open = false;
+                        list = self.card_list(ui, &palette, &mut actions, top, bottom);
+                    }
+                });
+        }
         if let Some(liquid) = &self.liquid {
             liquid.capture(ui.ctx(), list.as_ref(), window, palette.background);
         }
@@ -352,6 +401,7 @@ impl HubApp {
                     }
                     self.textures.forget(id);
                     self.code.forget(id);
+                    self.smart.forget(id);
                     self.panel.needs_reload = true;
                 }
                 Action::SetInList { item, list, member } => {
@@ -378,9 +428,30 @@ impl HubApp {
                     }
                     self.panel.needs_reload = true;
                 }
+                Action::ToggleLayout => {
+                    let old_mode = self.settings.panel_mode;
+                    self.remember_viewport_size();
+                    self.settings.panel_mode = match old_mode {
+                        PanelMode::Compact => PanelMode::Split,
+                        PanelMode::Split => PanelMode::Compact,
+                    };
+                    self.apply_min_size();
+                    let size = self.settings.panel_size();
+                    if !native_panel::set_size(size) {
+                        self.ctx
+                            .send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                                size[0], size[1],
+                            )));
+                    }
+                    self.panel.preview_open = false;
+                    self.persist_settings();
+                    self.ctx.request_repaint();
+                }
                 Action::TogglePreview => {
-                    self.panel.preview_open =
-                        !self.panel.preview_open && !self.panel.items.is_empty();
+                    if self.settings.panel_mode == PanelMode::Compact {
+                        self.panel.preview_open =
+                            !self.panel.preview_open && !self.panel.items.is_empty();
+                    }
                 }
                 Action::TogglePause => {
                     self.settings.paused = !self.settings.paused;
@@ -423,6 +494,9 @@ impl HubApp {
                 Action::Reveal(path) => {
                     workspace::reveal_path(&path);
                     self.hide_panel(false);
+                }
+                Action::Ocr(id) => {
+                    self.open_ocr_item(id);
                 }
                 Action::PinImage(id) => {
                     let image = self
@@ -471,4 +545,151 @@ pub(super) fn tab_label(tab: Tab, lists: &[ClipList]) -> Option<String> {
         }
     };
     Some(label)
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use crate::shared::Shared;
+    use devtools_clipboard::Store;
+    use egui::{Key, Modifiers};
+
+    fn app(dir: &std::path::Path) -> HubApp {
+        let settings = Settings::default();
+        HubApp::build(
+            egui::Context::default(),
+            Shared::new(&settings),
+            Store::open(dir).unwrap(),
+            dir.to_path_buf(),
+            settings,
+        )
+    }
+
+    fn frame(
+        app: &mut HubApp,
+        size: [f32; 2],
+        key: Option<(Modifiers, Key)>,
+        toggle: bool,
+    ) -> egui::FullOutput {
+        let ctx = app.ctx.clone();
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .inner_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, size.into()));
+        if let Some((modifiers, key)) = key {
+            input.events.push(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            });
+        }
+        let mut output = ctx.run_ui(input, |ui| {
+            let mut actions = Vec::new();
+            if toggle {
+                actions.push(Action::ToggleLayout);
+            } else {
+                app.panel_keys(ui.ctx(), &mut actions);
+            }
+            app.apply_actions(actions);
+        });
+        output.textures_delta.clear();
+        output
+    }
+
+    #[test]
+    fn layout_shortcut_keeps_selection_and_query_and_round_trips_actual_sizes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        app.panel.query = "query".into();
+        app.panel.filter = Filter::Textual;
+        app.panel.selected = 3;
+        frame(
+            &mut app,
+            [410.0, 650.0],
+            Some((Modifiers::COMMAND, Key::Backslash)),
+            false,
+        );
+        assert_eq!(app.settings.panel_mode, PanelMode::Split);
+        assert_eq!(app.settings.window_size, [410.0, 650.0]);
+        assert_eq!(app.shared.panel_size(), [760.0, 640.0]);
+        assert_eq!(
+            (
+                app.panel.query.as_str(),
+                app.panel.filter,
+                app.panel.selected
+            ),
+            ("query", Filter::Textual, 3)
+        );
+        frame(&mut app, [900.0, 700.0], None, true);
+        assert_eq!(app.settings.panel_mode, PanelMode::Compact);
+        assert_eq!(app.shared.panel_size(), [410.0, 650.0]);
+        assert_eq!(app.settings.split_window_size, [900.0, 700.0]);
+        assert_eq!(Settings::load(dir.path()).unwrap(), app.settings);
+    }
+
+    #[test]
+    fn bare_backslash_is_not_a_layout_shortcut() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        frame(
+            &mut app,
+            [380.0, 640.0],
+            Some((Modifiers::NONE, Key::Backslash)),
+            false,
+        );
+        assert_eq!(app.settings.panel_mode, PanelMode::Compact);
+    }
+
+    #[test]
+    fn split_minimum_is_restored_on_show_and_does_not_affect_quick_actions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        app.settings.panel_mode = PanelMode::Split;
+        for (page, expected) in [
+            (super::super::Page::Panel, egui::vec2(600.0, 360.0)),
+            (super::super::Page::QuickActions, egui::vec2(240.0, 120.0)),
+            (super::super::Page::Panel, egui::vec2(600.0, 360.0)),
+        ] {
+            let ctx = app.ctx.clone();
+            let mut output = ctx.run_ui(Default::default(), |_| app.set_page(page));
+            output.textures_delta.clear();
+            assert!(output.viewport_output[&egui::ViewportId::ROOT].commands.iter().any(|cmd|
+                matches!(cmd, egui::ViewportCommand::MinInnerSize(size) if *size == expected)));
+        }
+    }
+
+    #[test]
+    fn viewport_size_is_saved_for_settings_but_not_quick_actions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        app.page = super::super::Page::Settings;
+        app.settings.panel_mode = PanelMode::Split;
+        let ctx = app.ctx.clone();
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .inner_rect = Some(Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(860.0, 680.0),
+        ));
+        ctx.run_ui(input.clone(), |_| {
+            assert!(app.remember_viewport_size());
+        })
+        .textures_delta
+        .clear();
+        assert_eq!(app.settings.split_window_size, [860.0, 680.0]);
+        assert_eq!(app.settings.window_size, [380.0, 640.0]);
+        app.page = super::super::Page::QuickActions;
+        ctx.run_ui(input, |_| {
+            assert!(!app.remember_viewport_size());
+        })
+        .textures_delta
+        .clear();
+    }
 }

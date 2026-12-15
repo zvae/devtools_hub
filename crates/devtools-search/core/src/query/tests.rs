@@ -40,17 +40,61 @@ fn sample_index() -> RootIndex {
             },
         )
     };
-    ins(&mut index, root, "年度报告.pdf", Some(2 * 1024 * 1024), Some(now));
-    ins(&mut index, root, "annual report.docx", Some(100 * 1024), Some(now));
-    ins(&mut index, root, "draft.txt", Some(1024), Some(1_577_836_800));
-    let project = index.insert(Some(root), OsStr::new("project"), NodeKind::Dir, NodeMeta::default());
+    ins(
+        &mut index,
+        root,
+        "年度报告.pdf",
+        Some(2 * 1024 * 1024),
+        Some(now),
+    );
+    ins(
+        &mut index,
+        root,
+        "annual report.docx",
+        Some(100 * 1024),
+        Some(now),
+    );
+    ins(
+        &mut index,
+        root,
+        "draft.txt",
+        Some(1024),
+        Some(1_577_836_800),
+    );
+    let project = index.insert(
+        Some(root),
+        OsStr::new("project"),
+        NodeKind::Dir,
+        NodeMeta::default(),
+    );
     ins(&mut index, project, "report.md", Some(4 * 1024), Some(now));
-    let src = index.insert(Some(project), OsStr::new("src"), NodeKind::Dir, NodeMeta::default());
+    let src = index.insert(
+        Some(project),
+        OsStr::new("src"),
+        NodeKind::Dir,
+        NodeMeta::default(),
+    );
     ins(&mut index, src, "main.rs", Some(2 * 1024), Some(now));
-    let photos = index.insert(Some(root), OsStr::new("photos"), NodeKind::Dir, NodeMeta::default());
-    ins(&mut index, photos, "IMG_001.PNG", Some(5 * 1024 * 1024), Some(now));
+    let photos = index.insert(
+        Some(root),
+        OsStr::new("photos"),
+        NodeKind::Dir,
+        NodeMeta::default(),
+    );
+    ins(
+        &mut index,
+        photos,
+        "IMG_001.PNG",
+        Some(5 * 1024 * 1024),
+        Some(now),
+    );
     ins(&mut index, photos, "notes.txt", Some(512), Some(now));
-    let git = index.insert(Some(root), OsStr::new(".git"), NodeKind::Dir, NodeMeta::default());
+    let git = index.insert(
+        Some(root),
+        OsStr::new(".git"),
+        NodeKind::Dir,
+        NodeMeta::default(),
+    );
     let config = ins(&mut index, git, "config", Some(128), Some(now));
     index.set_excluded(git, true);
     index.set_excluded(config, true);
@@ -82,9 +126,15 @@ fn names_for(index: &RootIndex, query: &str) -> Vec<String> {
 #[test]
 fn substring_matches_case_insensitively() {
     let index = sample_index();
-    assert_eq!(names_for(&index, "report"), ["annual report.docx", "report.md"]);
+    assert_eq!(
+        names_for(&index, "report"),
+        ["annual report.docx", "report.md"]
+    );
     // NFC + lower：大小写混合的模式也能命中。
-    assert_eq!(names_for(&index, "REPORT"), ["annual report.docx", "report.md"]);
+    assert_eq!(
+        names_for(&index, "REPORT"),
+        ["annual report.docx", "report.md"]
+    );
     // CJK 名字直接命中。
     assert_eq!(names_for(&index, "年度"), ["年度报告.pdf"]);
     // 大小写敏感（Aa）：report 命中小写、REPORT 不命中。
@@ -103,7 +153,10 @@ fn substring_matches_case_insensitively() {
 #[test]
 fn quoted_phrase_keeps_spaces() {
     let index = sample_index();
-    assert_eq!(names_for(&index, "\"annual report\""), ["annual report.docx"]);
+    assert_eq!(
+        names_for(&index, "\"annual report\""),
+        ["annual report.docx"]
+    );
     assert!(names_for(&index, "\"annual  report\"").is_empty());
 }
 
@@ -111,7 +164,9 @@ fn quoted_phrase_keeps_spaces() {
 fn wildcard_matches_whole_name() {
     let index = sample_index();
     assert_eq!(names_for(&index, "report*.md"), ["report.md"]);
-    assert!(names_for(&index, "report*").is_empty() || names_for(&index, "report*") == ["report.md"]);
+    assert!(
+        names_for(&index, "report*").is_empty() || names_for(&index, "report*") == ["report.md"]
+    );
     assert_eq!(names_for(&index, "*.txt"), ["draft.txt", "notes.txt"]);
     assert_eq!(names_for(&index, "IMG_00?.PNG"), ["IMG_001.PNG"]);
 }
@@ -122,9 +177,15 @@ fn boolean_operators() {
     // AND（空格）。
     assert_eq!(names_for(&index, "report md"), ["report.md"]);
     // OR。
-    assert_eq!(names_for(&index, "pdf|docx"), ["annual report.docx", "年度报告.pdf"]);
+    assert_eq!(
+        names_for(&index, "pdf|docx"),
+        ["annual report.docx", "年度报告.pdf"]
+    );
     // NOT。
-    assert_eq!(names_for(&index, "report !draft"), ["annual report.docx", "report.md"]);
+    assert_eq!(
+        names_for(&index, "report !draft"),
+        ["annual report.docx", "report.md"]
+    );
     // 分组：(a | b) !draft。
     let names = names_for(&index, "(pdf | txt) !draft");
     assert_eq!(names, ["notes.txt", "年度报告.pdf"]);
@@ -136,7 +197,10 @@ fn boolean_operators() {
 fn extension_and_type_filters() {
     let index = sample_index();
     assert_eq!(names_for(&index, "ext:pdf"), ["年度报告.pdf"]);
-    assert_eq!(names_for(&index, "ext:pdf;docx"), ["annual report.docx", "年度报告.pdf"]);
+    assert_eq!(
+        names_for(&index, "ext:pdf;docx"),
+        ["annual report.docx", "年度报告.pdf"]
+    );
     // 大小写不敏感扩展名。
     assert_eq!(names_for(&index, "ext:png"), ["IMG_001.PNG"]);
     assert_eq!(names_for(&index, "type:picture"), ["IMG_001.PNG"]);
@@ -144,15 +208,24 @@ fn extension_and_type_filters() {
     assert!(names_for(&index, "folder:").contains(&"project".to_string()));
     assert!(!names_for(&index, "file:").contains(&"project".to_string()));
     // 不支持的过滤器显式报错。
-    assert!(matches!(parse("path:foo"), Err(ParseError::UnsupportedFilter(_))));
-    assert!(matches!(parse("type:nope"), Err(ParseError::UnknownTypeGroup(_))));
+    assert!(matches!(
+        parse("path:foo"),
+        Err(ParseError::UnsupportedFilter(_))
+    ));
+    assert!(matches!(
+        parse("type:nope"),
+        Err(ParseError::UnknownTypeGroup(_))
+    ));
 }
 
 #[test]
 fn size_filter_uses_1024_units() {
     let index = sample_index();
     // 2MB、5MB。
-    assert_eq!(names_for(&index, "size:>1MB"), ["IMG_001.PNG", "年度报告.pdf"]);
+    assert_eq!(
+        names_for(&index, "size:>1MB"),
+        ["IMG_001.PNG", "年度报告.pdf"]
+    );
     // 1KB 以下。
     assert_eq!(names_for(&index, "size:<1KB"), ["notes.txt"]);
     // 区间 100KB–3MB。
@@ -236,7 +309,13 @@ fn default_sort_is_rank_and_explicit_sort_puts_unknown_last() {
     let ast = parse("report").unwrap();
     let outcome = eval(&index, &ast, &opts(), &AtomicBool::new(false));
     // 默认路径序（rank）：root 下的 annual report.docx 在 project/report.md 之前。
-    let (ids, total) = sort_matches(&index, outcome.matches.clone(), SortColumn::Path, SortDir::None, 0);
+    let (ids, total) = sort_matches(
+        &index,
+        outcome.matches.clone(),
+        SortColumn::Path,
+        SortDir::None,
+        0,
+    );
     assert_eq!(total, 2);
     let ordered: Vec<&str> = ids.iter().filter_map(|&n| index.raw_name_str(n)).collect();
     assert_eq!(ordered, ["annual report.docx", "report.md"]);
@@ -246,7 +325,7 @@ fn default_sort_is_rank_and_explicit_sort_puts_unknown_last() {
     let (ids, _) = sort_matches(&index, outcome.matches, SortColumn::Size, SortDir::Desc, 0);
     let ordered: Vec<&str> = ids.iter().filter_map(|&n| index.raw_name_str(n)).collect();
     assert_eq!(ordered, ["annual report.docx", "report.md"]); // 100KB > 4KB
-    // top-k。
+                                                              // top-k。
     let ast = parse("report").unwrap();
     let outcome = eval(&index, &ast, &opts(), &AtomicBool::new(false));
     let (ids, total) = sort_matches(&index, outcome.matches, SortColumn::Name, SortDir::Asc, 1);
@@ -317,7 +396,13 @@ fn bench_full_scan_query() {
     let matched = outcome.matches.len();
     let total = outcome.matches.clone();
     let start = Instant::now();
-    let (by_name, _) = sort_matches(&index, outcome.matches, SortColumn::Name, SortDir::Asc, 1000);
+    let (by_name, _) = sort_matches(
+        &index,
+        outcome.matches,
+        SortColumn::Name,
+        SortDir::Asc,
+        1000,
+    );
     let name_sort_time = start.elapsed();
 
     let start = Instant::now();

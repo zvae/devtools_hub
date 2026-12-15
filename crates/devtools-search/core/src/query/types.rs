@@ -23,14 +23,14 @@ pub fn extensions_for(group: &str) -> Option<&'static [&'static str]> {
             "zip", "tar", "gz", "bz2", "xz", "7z", "rar", "tgz", "zst", "iso", "cab",
         ]),
         "doc" => Some(&[
-            "pdf", "doc", "docx", "txt", "md", "rtf", "xls", "xlsx", "ppt", "pptx", "csv",
-            "odt", "ods", "odp", "epub",
+            "pdf", "doc", "docx", "txt", "md", "rtf", "xls", "xlsx", "ppt", "pptx", "csv", "odt",
+            "ods", "odp", "epub",
         ]),
         // 可执行与安装包（两个平台的常见形态）：Windows 的 exe/msi，macOS 的 app/dmg/pkg，
         // Linux 的 deb/rpm/AppImage，外加可以直接运行的脚本。
         "executable" | "app" => Some(&[
-            "exe", "msi", "msix", "com", "app", "dmg", "pkg", "deb", "rpm", "appimage",
-            "bat", "cmd", "ps1", "sh", "run",
+            "exe", "msi", "msix", "com", "app", "dmg", "pkg", "deb", "rpm", "appimage", "bat",
+            "cmd", "ps1", "sh", "run",
         ]),
         _ => None,
     }
@@ -115,7 +115,10 @@ mod tests {
     #[test]
     fn picture_group_is_fixed() {
         let picture = extensions_for("picture").unwrap();
-        assert_eq!(picture, ["png", "jpg", "jpeg", "gif", "bmp", "webp", "tiff", "heic", "avif"]);
+        assert_eq!(
+            picture,
+            ["png", "jpg", "jpeg", "gif", "bmp", "webp", "tiff", "heic", "avif"]
+        );
         assert!(extensions_for("nope").is_none());
         // 组名不区分大小写。
         assert!(extensions_for("PICTURE").is_some());
@@ -149,7 +152,10 @@ mod tests {
     #[test]
     fn kind_serializes_as_snake_case() {
         assert_eq!(serde_json::to_string(&FileKind::All).unwrap(), "\"all\"");
-        assert_eq!(serde_json::to_string(&FileKind::Picture).unwrap(), "\"picture\"");
+        assert_eq!(
+            serde_json::to_string(&FileKind::Picture).unwrap(),
+            "\"picture\""
+        );
         assert_eq!(
             serde_json::from_str::<FileKind>("\"document\"").unwrap(),
             FileKind::Document

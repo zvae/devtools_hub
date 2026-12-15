@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// 根内节点 ID（u32；约 42.9 亿上限，同一 `index_epoch` 内不复用，§7.1）。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 #[repr(transparent)]
 pub struct NodeId(pub u32);
 
@@ -24,7 +26,9 @@ impl NodeId {
 pub struct NameId(pub u32);
 
 /// 会话内根 ID（u16）。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 #[repr(transparent)]
 pub struct RootId(pub u16);
 
@@ -145,7 +149,11 @@ pub enum NodeKind {
 
 impl NodeKind {
     pub fn from_u8(v: u8) -> NodeKind {
-        if v == 1 { NodeKind::Dir } else { NodeKind::File }
+        if v == 1 {
+            NodeKind::Dir
+        } else {
+            NodeKind::File
+        }
     }
 }
 
@@ -268,13 +276,19 @@ mod tests {
             fallback_absolute_path: PathBuf::from("/Users/me"),
         };
         assert_eq!(loc.absolute(Path::new("/")), PathBuf::from("/Users/me"));
-        assert_eq!(loc.absolute(Path::new("/Volumes/Disk 1")), PathBuf::from("/Volumes/Disk 1/Users/me"));
+        assert_eq!(
+            loc.absolute(Path::new("/Volumes/Disk 1")),
+            PathBuf::from("/Volumes/Disk 1/Users/me")
+        );
         // 卷根：relative_path 为空。
         let root = RootLocation {
             volume_id: VolumeId("v".into()),
             relative_path: String::new(),
             fallback_absolute_path: PathBuf::from("/Volumes/Disk"),
         };
-        assert_eq!(root.absolute(Path::new("/Volumes/Disk")), PathBuf::from("/Volumes/Disk"));
+        assert_eq!(
+            root.absolute(Path::new("/Volumes/Disk")),
+            PathBuf::from("/Volumes/Disk")
+        );
     }
 }

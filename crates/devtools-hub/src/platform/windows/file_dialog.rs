@@ -84,7 +84,7 @@ pub(super) fn save(file_name: &str, directory: Option<&Path>) -> Result<Option<P
             && GetWindowThreadProcessId(foreground, null_mut()) == GetCurrentThreadId()
             && IsWindowVisible(foreground) != 0
             && (foreground != panel::window() || panel::is_visible()))
-            .then_some(HWND(foreground));
+        .then_some(HWND(foreground));
         tracing::debug!(?owner, "现代截图保存：显示系统窗口");
         let shown = dialog.Show(owner);
         tracing::debug!(?shown, "现代截图保存：系统窗口已关闭");

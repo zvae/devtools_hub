@@ -160,8 +160,18 @@ impl HubApp {
             if pin.clicked() {
                 self.panel.pinned = !pinned;
             }
-            let search_width = ui.available_width() - 34.0;
+            let search_width = ui.available_width() - 68.0;
             self.search_field(ui, search_width, palette);
+            let split = self.settings.panel_mode == crate::settings::PanelMode::Split;
+            let layout_icon = if split { Icon::List } else { Icon::Box };
+            let layout = icon_button(ui, layout_icon, split, palette).on_hover_text(if split {
+                format!("切换到紧凑列表  {}", keys::shortcut(&[keys::COMMAND, "\\"]))
+            } else {
+                format!("切换到双栏预览  {}", keys::shortcut(&[keys::COMMAND, "\\"]))
+            });
+            if layout.clicked() {
+                actions.push(Action::ToggleLayout);
+            }
             if icon_button(ui, Icon::Gear, false, palette)
                 .on_hover_text(format!("设置  {}", keys::shortcut(&[keys::COMMAND, ","])))
                 .clicked()
@@ -339,6 +349,7 @@ impl HubApp {
             (vec![keys::COMMAND, "D"], "收藏 / 取消收藏"),
             (vec![keys::COMMAND, keys::DELETE], "删除"),
             (vec![keys::TAB], "切换分类"),
+            (vec![keys::COMMAND, "\\"], "切换紧凑 / 双栏布局"),
             (vec![keys::COMMAND, ","], "设置"),
             (vec![keys::ESCAPE], "清空搜索 / 关闭"),
         ];

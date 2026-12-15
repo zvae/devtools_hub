@@ -297,12 +297,20 @@ pub fn definitions() -> FontDefinitions {
     let cjk_semibold_face = face(&cjk_semibold);
     let proportional = family(
         "proportional",
-        [("ui", ui_face), ("cjk", cjk_face), ("symbols", symbols_face)],
+        [
+            ("ui", ui_face),
+            ("cjk", cjk_face),
+            ("symbols", symbols_face),
+        ],
         default_family(&FontFamily::Proportional),
     );
     let monospace = family(
         "monospace",
-        [("mono", mono_face), ("cjk", cjk_face), ("symbols", symbols_face)],
+        [
+            ("mono", mono_face),
+            ("cjk", cjk_face),
+            ("symbols", symbols_face),
+        ],
         default_family(&FontFamily::Monospace),
     );
     let semibold = family(

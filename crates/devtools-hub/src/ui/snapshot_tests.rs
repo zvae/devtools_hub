@@ -1464,3 +1464,295 @@ fn snapshot_translate_empty_websites_still_allow_management() {
         .can_enable());
     save(&mut harness, "translate-empty-websites-settings");
 }
+
+#[test]
+#[ignore = "需要 GPU 离屏渲染，手动运行"]
+fn snapshot_clipboard_layouts() {
+    use crate::settings::PanelMode;
+    let dir = tempfile::tempdir().unwrap();
+    seed(&mut Store::open(dir.path()).unwrap());
+    for (theme, suffix) in [(egui::Theme::Dark, "dark"), (egui::Theme::Light, "light")] {
+        for (mode, name, width) in [
+            (PanelMode::Compact, "compact", 380.0),
+            (PanelMode::Split, "split", 760.0),
+        ] {
+            let mut harness = harness_for(dir.path(), theme, egui::vec2(width, 640.0), |app| {
+                app.settings.panel_mode = mode;
+                app.accessibility_ok = true;
+                app.panel.reset_for_show();
+            });
+            save(&mut harness, &format!("layout-{name}-{suffix}"));
+            for (index, kind) in [
+                (0, "json"),
+                (1, "code"),
+                (2, "link"),
+                (3, "image"),
+                (4, "rich-text"),
+                (5, "files"),
+            ] {
+                harness.state_mut().panel.selected = index;
+                harness.state_mut().panel.preview_open = mode == PanelMode::Compact;
+                harness.run_steps(3);
+                save(&mut harness, &format!("layout-{name}-{kind}-{suffix}"));
+            }
+            harness.state_mut().panel.items.clear();
+            harness.state_mut().panel.total = 0;
+            harness.state_mut().panel.needs_reload = false;
+            harness.run_steps(2);
+            save(&mut harness, &format!("layout-{name}-empty-{suffix}"));
+        }
+        let mut harness = harness_for(dir.path(), theme, egui::vec2(600.0, 480.0), |app| {
+            app.settings.panel_mode = PanelMode::Split;
+            app.accessibility_ok = true;
+            app.panel.reset_for_show();
+        });
+        save(&mut harness, &format!("layout-split-min-{suffix}"));
+    }
+}
+
+#[test]
+#[ignore = "需要 GPU 离屏渲染，手动运行"]
+fn snapshot_smart_previews() {
+    use crate::settings::PanelMode;
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    seed(&mut store);
+    for text in [
+        "rgba(40, 120, 230, 0.5)",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMiLCJuYW1lIjoiRGV2VG9vbHMifQ.c2ln",
+        "[1, {\"name\": \"array\"}]",
+        "ordinary plain text",
+    ] {
+        record(
+            &mut store,
+            Snapshot::from_text(text),
+            source("com.apple.Terminal", "终端"),
+            0,
+        );
+    }
+    // 看起来是 JSON 的富文本仍使用原有代码高亮。
+    let rich = record(&mut store, Snapshot { items: vec![vec![
+        Representation::new(uti::PLAIN_TEXT, b"{\"highlighted\": true}"),
+        Representation::new(uti::HTML, b"<pre style='font-family:monospace;color:#569cd6'>{\"highlighted\": true}</pre>")
+    ]] }, source("com.microsoft.VSCode", "Visual Studio Code"), 0);
+    for (theme, suffix) in [(egui::Theme::Dark, "dark"), (egui::Theme::Light, "light")] {
+        for (mode, name, width) in [
+            (PanelMode::Compact, "compact", 380.0),
+            (PanelMode::Split, "split", 760.0),
+        ] {
+            let mut harness = harness_for(dir.path(), theme, egui::vec2(width, 720.0), |app| {
+                app.settings.panel_mode = mode;
+                app.accessibility_ok = true;
+                app.panel.reset_for_show();
+            });
+            save(&mut harness, &format!("smart-cards-{name}-{suffix}"));
+            let cases: Vec<_> = harness
+                .state()
+                .panel
+                .items
+                .iter()
+                .enumerate()
+                .filter_map(|(index, item)| {
+                    let name = if item.id == rich {
+                        "rich-json"
+                    } else if item.title.starts_with("rgba(") {
+                        "color"
+                    } else if item.title.starts_with("eyJ") {
+                        "jwt"
+                    } else if item.title.starts_with('[') {
+                        "array"
+                    } else if item.title == "ordinary plain text" {
+                        "text"
+                    } else {
+                        return None;
+                    };
+                    Some((index, name))
+                })
+                .collect();
+            for (index, kind) in cases {
+                harness.state_mut().panel.selected = index;
+                harness.state_mut().panel.preview_open = mode == PanelMode::Compact;
+                harness.run_steps(3);
+                save(&mut harness, &format!("smart-{name}-{kind}-{suffix}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn history_image_ocr_from_both_preview_layouts() {
+    use crate::settings::PanelMode;
+    use egui_kittest::kittest::Queryable;
+    use std::time::{Duration, Instant};
+    for mode in [PanelMode::Compact, PanelMode::Split] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let id = record(
+            &mut store,
+            crate::snip::image_snapshot(sample_png()),
+            source("test", "测试"),
+            0,
+        );
+        let original = store.snapshot(id).unwrap();
+        let settings = Settings {
+            panel_mode: mode,
+            ..Settings::default()
+        };
+        let shared = Shared::new(&settings);
+        let mut app = HubApp::build(
+            egui::Context::default(),
+            shared.clone(),
+            store,
+            dir.path().to_path_buf(),
+            settings,
+        );
+        app.ocr.set_history_recognizer(|image| {
+            assert_eq!(image.dimensions(), (1280, 720), "识别原图，不使用缩略图");
+            Ok(vec![crate::snip::ocr::Line::new(
+                "injected OCR",
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 20.0)),
+            )])
+        });
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(
+                if mode == PanelMode::Split {
+                    760.0
+                } else {
+                    380.0
+                },
+                640.0,
+            ))
+            .build_ui_state(
+                |ui, app: &mut HubApp| {
+                    app.handle_events();
+                    app.draw(ui);
+                },
+                app,
+            );
+        let ctx = harness.ctx.clone();
+        style::install(&ctx);
+        harness.state_mut().ctx = ctx;
+        harness.state_mut().panel.reset_for_show();
+        harness.state_mut().panel.preview_open = mode == PanelMode::Compact;
+        harness.run_steps(3);
+        let image_item = &harness.state().panel.items[0];
+        assert_eq!(
+            take(harness.state().item_menu(image_item), &["提取文字"]),
+            Action::Ocr(id)
+        );
+        harness.get_by_label("提取文字").click();
+        harness.run_steps(2);
+        assert_eq!(harness.state().page, Page::Ocr);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while harness.state().ocr.text() != Some("injected OCR") {
+            assert!(Instant::now() < deadline, "历史图片 OCR 未完成");
+            harness.run_steps(1);
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            harness.state().store.snapshot(id).unwrap(),
+            original,
+            "OCR 不修改历史图片"
+        );
+        assert_eq!(
+            harness
+                .state()
+                .store
+                .items(&Default::default())
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(shared
+            .shutdown
+            .join_until(Instant::now() + Duration::from_secs(3))
+            .is_empty());
+    }
+}
+
+#[test]
+#[ignore = "需要 GPU 离屏渲染，手动运行"]
+fn snapshot_history_ocr_states() {
+    let dir = tempfile::tempdir().unwrap();
+    for (theme, suffix) in [(egui::Theme::Dark, "dark"), (egui::Theme::Light, "light")] {
+        let mut harness = harness_for(dir.path(), theme, egui::vec2(860.0, 560.0), |app| {
+            app.set_page(Page::Ocr);
+            app.ocr.set_loading(None);
+        });
+        save(&mut harness, &format!("history-ocr-loading-{suffix}"));
+        harness
+            .state_mut()
+            .ocr
+            .set_loading(Some("读取原图失败：条目已删除"));
+        harness.run_steps(2);
+        save(&mut harness, &format!("history-ocr-error-{suffix}"));
+    }
+}
+
+#[test]
+fn compact_card_arrow_opens_its_item_and_preserves_preview_shortcuts_and_menu() {
+    use crate::settings::PanelMode;
+    use egui_kittest::kittest::Queryable;
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    seed(&mut store);
+    let settings = Settings::default();
+    let app = HubApp::build(
+        egui::Context::default(),
+        Shared::new(&settings),
+        store,
+        dir.path().to_path_buf(),
+        settings,
+    );
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(380.0, 640.0))
+        .build_ui_state(
+            |ui, app: &mut HubApp| {
+                app.handle_events();
+                app.draw(ui);
+            },
+            app,
+        );
+    let ctx = harness.ctx.clone();
+    style::install(&ctx);
+    harness.state_mut().ctx = ctx;
+    harness.state_mut().accessibility_ok = true;
+    harness.state_mut().panel.reset_for_show();
+    harness.run_steps(3);
+    assert_eq!(harness.get_all_by_label("预览").count(), 6);
+    assert_eq!(harness.state().panel.selected, 0);
+    harness.get_all_by_label("预览").nth(3).unwrap().click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().page, Page::Panel);
+    assert_eq!(harness.state().panel.selected, 3);
+    assert!(harness.state().panel.preview_open);
+    assert_eq!(harness.state().panel.items[3].kind, ContentKind::Image);
+    // 返回后，原来的空格、⌘Y 和右键菜单继续使用同一预览操作。
+    harness.key_press(Key::Escape);
+    harness.run_steps(2);
+    assert!(!harness.state().panel.preview_open);
+    harness.key_press(Key::Space);
+    harness.run_steps(2);
+    assert!(harness.state().panel.preview_open);
+    harness.key_press(Key::Escape);
+    harness.run_steps(2);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Y);
+    harness.run_steps(2);
+    assert!(harness.state().panel.preview_open);
+    let item = &harness.state().panel.items[3];
+    assert_eq!(
+        take(harness.state().item_menu(item), &["预览"]),
+        Action::TogglePreview
+    );
+    harness.key_press(Key::Escape);
+    harness.run_steps(2);
+    // 双栏已有常驻预览，不额外显示箭头。
+    harness
+        .state_mut()
+        .apply_actions(vec![Action::ToggleLayout]);
+    harness.set_size(egui::vec2(760.0, 640.0));
+    harness.run_steps(3);
+    assert_eq!(harness.state().settings.panel_mode, PanelMode::Split);
+    assert_eq!(harness.query_all_by_label("预览").count(), 0);
+    assert_eq!(harness.state().panel.selected, 3);
+}

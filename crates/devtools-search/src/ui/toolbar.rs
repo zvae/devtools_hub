@@ -58,7 +58,13 @@ pub fn show(ui: &mut Ui, view: &mut ViewState, service: &Service) -> ToolbarActi
 
     // 左侧：类型筛选。图标用「盒子」表示类别集合。
     let kind = service.settings().ui.kind;
-    let kind_button = dropdown_button(&mut bar, &palette, Some(Icon::Box), kind.label(), view.kind_open);
+    let kind_button = dropdown_button(
+        &mut bar,
+        &palette,
+        Some(Icon::Box),
+        kind.label(),
+        view.kind_open,
+    );
     let kind_rect = kind_button.rect;
     if kind_button.clicked() {
         view.kind_open = !view.kind_open;
@@ -72,14 +78,24 @@ pub fn show(ui: &mut Ui, view: &mut ViewState, service: &Service) -> ToolbarActi
     let mut sort_rect = Rect::NOTHING;
     bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
         // 右到左：先放的在最右边，所以先画视图、再画排序。
-        let button = dropdown_button(ui, &palette, Some(Icon::List), current_view.label(), view.view_open);
+        let button = dropdown_button(
+            ui,
+            &palette,
+            Some(Icon::List),
+            current_view.label(),
+            view.view_open,
+        );
         view_rect = button.rect;
         if button.clicked() {
             view.view_open = !view.view_open;
             view.kind_open = false;
             view.sort_open = false;
         }
-        let sort_label = format!("{}{}", sort_column_label(sort.column), sort_arrow(sort.column, sort));
+        let sort_label = format!(
+            "{}{}",
+            sort_column_label(sort.column),
+            sort_arrow(sort.column, sort)
+        );
         let button = dropdown_button(ui, &palette, Some(Icon::Sort), &sort_label, view.sort_open);
         sort_rect = button.rect;
         if button.clicked() {
@@ -97,8 +113,13 @@ pub fn show(ui: &mut Ui, view: &mut ViewState, service: &Service) -> ToolbarActi
 
     // 浮层：类型列表。
     if view.kind_open {
-        let (picked, area) =
-            list_menu(ui, &palette, "search-kind-menu", kind_rect, KIND_MENU_WIDTH, |ui| {
+        let (picked, area) = list_menu(
+            ui,
+            &palette,
+            "search-kind-menu",
+            kind_rect,
+            KIND_MENU_WIDTH,
+            |ui| {
                 let mut picked = None;
                 for option in FileKind::ALL {
                     if menu_item(ui, &palette, option.label(), None, option == kind) {
@@ -106,7 +127,8 @@ pub fn show(ui: &mut Ui, view: &mut ViewState, service: &Service) -> ToolbarActi
                     }
                 }
                 picked
-            });
+            },
+        );
         if let Some(option) = picked {
             action.set_kind = Some(option);
             view.kind_open = false;
@@ -117,18 +139,29 @@ pub fn show(ui: &mut Ui, view: &mut ViewState, service: &Service) -> ToolbarActi
 
     // 浮层：视图菜单。
     if view.view_open {
-        let (picked, area) =
-            list_menu(ui, &palette, "search-view-menu", view_rect, VIEW_MENU_WIDTH, |ui| {
+        let (picked, area) = list_menu(
+            ui,
+            &palette,
+            "search-view-menu",
+            view_rect,
+            VIEW_MENU_WIDTH,
+            |ui| {
                 let mut picked = None;
                 for option in ResultView::ALL {
                     let shortcut = keys::shortcut(&[keys::COMMAND, keys::SHIFT, option.digit()]);
-                    if menu_item(ui, &palette, option.label(), Some(&shortcut), option == current_view)
-                    {
+                    if menu_item(
+                        ui,
+                        &palette,
+                        option.label(),
+                        Some(&shortcut),
+                        option == current_view,
+                    ) {
                         picked = Some(option);
                     }
                 }
                 picked
-            });
+            },
+        );
         if let Some(option) = picked {
             action.set_view = Some(option);
             view.view_open = false;
@@ -139,17 +172,30 @@ pub fn show(ui: &mut Ui, view: &mut ViewState, service: &Service) -> ToolbarActi
 
     // 浮层：排序菜单。
     if view.sort_open {
-        let (picked, area) = list_menu(ui, &palette, "search-sort-menu", sort_rect, SORT_MENU_WIDTH, |ui| {
-            let mut picked = None;
-            for column in SORT_COLUMNS {
-                let selected = column == sort.column;
-                let hint = sort_arrow(column, sort);
-                if menu_item(ui, &palette, sort_column_label(column), Some(&hint), selected) {
-                    picked = Some(column);
+        let (picked, area) = list_menu(
+            ui,
+            &palette,
+            "search-sort-menu",
+            sort_rect,
+            SORT_MENU_WIDTH,
+            |ui| {
+                let mut picked = None;
+                for column in SORT_COLUMNS {
+                    let selected = column == sort.column;
+                    let hint = sort_arrow(column, sort);
+                    if menu_item(
+                        ui,
+                        &palette,
+                        sort_column_label(column),
+                        Some(&hint),
+                        selected,
+                    ) {
+                        picked = Some(column);
+                    }
                 }
-            }
-            picked
-        });
+                picked
+            },
+        );
         if let Some(column) = picked {
             // 点当前列切换升降序（路径列没有方向，等价于回到默认路径序）。
             let dir = if column == SortColumn::Path {
@@ -217,11 +263,9 @@ fn dropdown_button(
     label: &str,
     open: bool,
 ) -> Response {
-    let galley = ui.painter().layout_no_wrap(
-        label.to_string(),
-        FontId::proportional(12.5),
-        palette.text,
-    );
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_string(), FontId::proportional(12.5), palette.text);
     let icon_part = if icon.is_some() { 18.0 } else { 0.0 };
     let width = galley.size().x + icon_part + 10.0 + 10.0 + 14.0;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
@@ -347,7 +391,11 @@ fn menu_item(
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(12.5),
-        if selected { palette.accent } else { palette.text },
+        if selected {
+            palette.accent
+        } else {
+            palette.text
+        },
     );
     if let Some(shortcut) = shortcut {
         ui.painter().text(

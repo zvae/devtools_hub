@@ -1021,6 +1021,7 @@ name = "devtools-hub"
 version = "0.2.4"
 dependencies = [
  "anyhow",
+ "base64",
  "block2 0.6.2",
  "chrono",
  "devtools-clipboard",
@@ -1050,6 +1051,7 @@ dependencies = [
  "tracing-subscriber",
  "tray-icon",
  "ureq",
+ "url",
  "wgpu",
  "windows",
  "windows-core",

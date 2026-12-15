@@ -6,10 +6,10 @@
 //! Windows 另有自绘的右键菜单 `menu`，排布与绘制在与平台无关的 `drawn_menu` 里。
 
 pub mod drawn_menu;
-/// 图片缩略图（与平台无关：`image` 解码，两个平台共用）。
-pub mod thumbnails;
 #[cfg(target_os = "macos")]
 mod macos;
+/// 图片缩略图（与平台无关：`image` 解码，两个平台共用）。
+pub mod thumbnails;
 #[cfg(target_os = "macos")]
 pub use macos::*;
 
@@ -39,7 +39,9 @@ pub fn thumbnail(path: &std::path::Path, size: u32) -> Option<Thumbnail> {
     #[cfg(windows)]
     {
         // 目录没有"内容预览"，直接要按尺寸渲染的文件夹图标（省一次 shell 调用）。
-        let is_dir = std::fs::metadata(path).map(|meta| meta.is_dir()).unwrap_or(false);
+        let is_dir = std::fs::metadata(path)
+            .map(|meta| meta.is_dir())
+            .unwrap_or(false);
         if !is_dir {
             if let Some((width, height, rgba)) = windows::shell_thumbnail::thumbnail(path, size) {
                 return Some(Thumbnail {
@@ -65,10 +67,18 @@ pub fn thumbnail(path: &std::path::Path, size: u32) -> Option<Thumbnail> {
         if let Some((width, height, rgba)) = macos::quick_look::thumbnail(path, size)
             .or_else(|| thumbnails::image_thumbnail(path, size))
         {
-            return Some(Thumbnail { width, height, rgba, preview: true });
+            return Some(Thumbnail {
+                width,
+                height,
+                rgba,
+                preview: true,
+            });
         }
         icons::file_icon_rgba(path, size).map(|(width, height, rgba)| Thumbnail {
-            width, height, rgba, preview: false,
+            width,
+            height,
+            rgba,
+            preview: false,
         })
     }
     // 最后的兜底：图片至少还能自己解码出来。

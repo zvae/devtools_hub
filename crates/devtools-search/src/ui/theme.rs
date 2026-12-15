@@ -4,7 +4,9 @@
 //! （`devtools_ui::style` 与 `devtools_ui::widgets`），这里只保留搜索页自己的
 //! 布局度量、依赖这些度量的组合控件，以及时间 / 数字 / 大小的格式化。
 
-use egui::{Align, Color32, FontFamily, FontId, Layout, Response, RichText, Sense, Stroke, Ui, Vec2};
+use egui::{
+    Align, Color32, FontFamily, FontId, Layout, Response, RichText, Sense, Stroke, Ui, Vec2,
+};
 
 // 基础样式直接复用共用模块，保持 `ui::theme::*` 的调用路径不变。
 pub use devtools_ui::style::{
@@ -138,8 +140,7 @@ pub fn toggle(ui: &mut Ui, palette: &Palette, on: &mut bool) -> Response {
     }
     let t = ui.ctx().animate_bool_responsive(response.id, *on);
     let track = palette.track.lerp_to_gamma(palette.accent, t);
-    ui.painter()
-        .rect_filled(rect, rect.height() / 2.0, track);
+    ui.painter().rect_filled(rect, rect.height() / 2.0, track);
     let radius = rect.height() / 2.0 - 2.0;
     let x = egui::lerp(
         (rect.left() + radius + 2.0)..=(rect.right() - radius - 2.0),
@@ -213,13 +214,13 @@ pub fn slider(
 
 /// 只显示文字的小胶囊（滑块的当前值、只读的数值）。
 pub fn value_chip(ui: &mut Ui, palette: &Palette, text: &str) -> Response {
-    let galley =
-        ui.painter()
-            .layout_no_wrap(text.to_string(), FontId::proportional(TEXT_HINT), palette.text);
-    let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(galley.size().x + 18.0, 20.0),
-        Sense::hover(),
+    let galley = ui.painter().layout_no_wrap(
+        text.to_string(),
+        FontId::proportional(TEXT_HINT),
+        palette.text,
     );
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(galley.size().x + 18.0, 20.0), Sense::hover());
     ui.painter().rect_filled(rect, CAPSULE, palette.field);
     ui.painter()
         .galley(rect.center() - galley.size() / 2.0, galley, palette.text);

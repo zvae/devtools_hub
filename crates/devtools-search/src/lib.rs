@@ -11,7 +11,7 @@ pub mod platform;
 pub mod settings;
 pub mod ui;
 
-pub use application::protocol::{RowData, RootStatus};
+pub use application::protocol::{RootStatus, RowData};
 pub use application::service::{Lifecycle, Service, WindowPolicy};
 pub use settings::{SearchSettings, SearchWindowMode, SETTINGS_VERSION};
 pub use ui::{SearchModule, SearchOptions, SearchPoll, SearchUiOutput};

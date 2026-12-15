@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::ast::{Ast, DirRef, SizeFilter, Term};
 use crate::index::RootIndex;
-use crate::model::{NodeKind, NodeId};
+use crate::model::{NodeId, NodeKind};
 
 /// 求值选项。
 pub struct EvalOptions {
@@ -48,8 +48,15 @@ pub enum Compiled {
 
 pub enum CompiledTerm {
     /// `case` 与模式归一化时一致：名字文本按同一规则取（§7.1）。
-    Name { pattern: String, wildcards: bool, case: bool },
-    Path { segments: Vec<(String, bool)>, case: bool },
+    Name {
+        pattern: String,
+        wildcards: bool,
+        case: bool,
+    },
+    Path {
+        segments: Vec<(String, bool)>,
+        case: bool,
+    },
     Ext(Vec<String>),
     Type(Vec<String>),
     File,
@@ -90,15 +97,10 @@ fn compile_node(
         ),
         Ast::Not(inner) => Compiled::Not(Box::new(compile_node(index, inner, opts, notice))),
         Ast::Term(term) => {
-            if matches!(
-                term,
-                Term::InFolder(_) | Term::Parent(_)
-            ) {
+            if matches!(term, Term::InFolder(_) | Term::Parent(_)) {
                 // 目录引用解析失败时记录一次通知。
                 if let Some(value) = dir_value(term) {
-                    if resolve_dir(index, &value, opts) == DirRef::NotIndexed
-                        && notice.is_none()
-                    {
+                    if resolve_dir(index, &value, opts) == DirRef::NotIndexed && notice.is_none() {
                         *notice = Some(Notice::NotIndexed { value });
                     }
                 }
@@ -212,12 +214,8 @@ fn visit_compiled(
 fn matches_compiled(index: &RootIndex, compiled: &Compiled, node: NodeId) -> bool {
     match compiled {
         Compiled::All => true,
-        Compiled::And(terms) => terms
-            .iter()
-            .all(|t| matches_compiled(index, t, node)),
-        Compiled::Or(terms) => terms
-            .iter()
-            .any(|t| matches_compiled(index, t, node)),
+        Compiled::And(terms) => terms.iter().all(|t| matches_compiled(index, t, node)),
+        Compiled::Or(terms) => terms.iter().any(|t| matches_compiled(index, t, node)),
         Compiled::Not(inner) => !matches_compiled(index, inner, node),
         Compiled::Term(term) => matches_term(index, term, node),
     }
@@ -225,7 +223,11 @@ fn matches_compiled(index: &RootIndex, compiled: &Compiled, node: NodeId) -> boo
 
 fn matches_term(index: &RootIndex, term: &CompiledTerm, node: NodeId) -> bool {
     match term {
-        CompiledTerm::Name { pattern, wildcards, case } => {
+        CompiledTerm::Name {
+            pattern,
+            wildcards,
+            case,
+        } => {
             let Some(text) = index.match_text(node, *case) else {
                 return false;
             };
