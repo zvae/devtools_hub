@@ -24,14 +24,16 @@ pub enum HotkeyAction {
     Pin,
     /// 打开 / 收起文件搜索页。
     Search,
+    Translate,
 }
 
 impl HotkeyAction {
-    pub const ALL: [HotkeyAction; 4] = [
+    pub const ALL: [HotkeyAction; 5] = [
         HotkeyAction::Panel,
         HotkeyAction::Snip,
         HotkeyAction::Pin,
         HotkeyAction::Search,
+        HotkeyAction::Translate,
     ];
 
     /// 设置页与报错里的名称。
@@ -41,6 +43,7 @@ impl HotkeyAction {
             HotkeyAction::Snip => "截屏快捷键",
             HotkeyAction::Pin => "贴图快捷键",
             HotkeyAction::Search => "文件搜索快捷键",
+            HotkeyAction::Translate => "翻译快捷键",
         }
     }
 
@@ -97,6 +100,9 @@ impl HotkeyService {
                 }
                 Some(RegisteredAction::Host(HotkeyAction::Search)) => {
                     shared.post(AppEvent::ShowSearch(SearchEntry::Hotkey))
+                }
+                Some(RegisteredAction::Host(HotkeyAction::Translate)) => {
+                    shared.post(AppEvent::TranslateHotkey)
                 }
                 Some(RegisteredAction::Tool(id)) => {
                     shared.post(AppEvent::OpenTool(crate::tools::QuickAction::Tool(id)))

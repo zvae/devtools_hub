@@ -9,7 +9,8 @@ mod blobs;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use rusqlite::types::Value;
@@ -27,9 +28,19 @@ const BLOB_DIR: &str = "blobs";
 const EXTERNAL_THRESHOLD: usize = 256 * 1024;
 /// 数据库结构的版本，保存在 `user_version` 里，结构变化时递增并在 `migrate` 中升级。
 const SCHEMA_VERSION: i64 = 1;
+/// 初始化时由外层统一处理锁竞争，避免每次重试再叠加 SQLite 的 busy timeout。
+const OPEN_RETRY_TIMEOUT: Duration = Duration::from_secs(1);
+const OPEN_RETRY_DELAY: Duration = Duration::from_millis(10);
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 内置的“收藏”列表 id。
 pub const FAVORITES_LIST_ID: i64 = 1;
+
+/// 串行化进程内所有 `Store::open` 的初始化阶段。全新空库首次切 WAL 时，若多个连接
+/// 并发初始化 `-shm`，失败的连接会缓存 readonly 状态，重试同一连接也无法恢复。
+/// 串行化后首个连接建好库，后续连接再初始化，消除该竞态。
+/// 锁仅覆盖 open（启动期），不影响打开之后各连接的并发读写。
+static OPEN_LOCK: Mutex<()> = Mutex::new(());
 
 /// 当前时间（Unix 毫秒）。
 pub fn now_ms() -> i64 {
@@ -91,21 +102,32 @@ impl Store {
 
     /// 打开（或创建）数据目录下的数据库。多个线程可以各自打开一个 `Store`，WAL 模式下读写互不阻塞。
     pub fn open(dir: &Path) -> Result<Self> {
+        // 持有至初始化完成才释放；锁中毒（初始化线程 panic）时也继续，避免永久阻塞。
+        let _guard = OPEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let blob_dir = dir.join(BLOB_DIR);
         fs::create_dir_all(&blob_dir)
             .with_context(|| format!("创建目录失败：{}", blob_dir.display()))?;
+        // 跨进程竞争仍可能令连接缓存 readonly 状态，必须丢弃失败连接后重新打开。
+        // 迁移与孤立载荷回收都是幂等的，可以重试整个初始化过程。
+        retry_transient(|| Self::open_connection(dir, &blob_dir))
+    }
+
+    /// 单次初始化；失败时由调用方丢弃连接，并在总时间预算内重试。
+    fn open_connection(dir: &Path, blob_dir: &Path) -> Result<Self> {
         let conn = Connection::open(dir.join(DB_FILE)).context("打开数据库失败")?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.busy_timeout(Duration::ZERO)?;
         enable_wal(&conn)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let mut store = Self {
             conn,
             dir: dir.to_path_buf(),
-            blob_dir,
+            blob_dir: blob_dir.to_path_buf(),
         };
-        store.migrate()?;
-        store.collect_orphan_blobs()?;
+        store.migrate().context("初始化数据库结构失败")?;
+        store.collect_orphan_blobs().context("回收孤立载荷失败")?;
+        // 仅初始化阶段禁用 SQLite 自身的等待，正常读写继续使用原来的超时。
+        store.conn.busy_timeout(BUSY_TIMEOUT)?;
         Ok(store)
     }
 
@@ -572,20 +594,44 @@ impl Store {
     }
 }
 
-/// 切换到 WAL 模式。新建的数据库切换时需要独占锁，且 SQLite 不会为此调用 busy 等待，
-/// 多个连接同时打开时会直接返回 busy，因此这里自己重试。
+/// 切换到 WAL 模式。新建的数据库切换时需要独占锁，SQLite 不为此调用 busy 等待，
+/// 跨进程竞争时可能返回 busy/readonly，由调用方的 `retry_transient` 兜底。
 fn enable_wal(conn: &Connection) -> Result<()> {
-    let mut attempts = 0;
+    conn.pragma_update(None, "journal_mode", "WAL")
+        .context("切换 WAL 模式失败")
+}
+
+/// 判断是否为 SQLite 的瞬时竞态错误：`BUSY`（独占锁竞争）或 `READONLY`
+/// （`-shm` 初始化竞态）。注意 context 包装后要遍历整条错误链——最深层是
+/// `ffi::Error` 而非 `rusqlite::Error`，只看 `root_cause()` 会漏判。
+fn is_transient_sqlite_error(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<rusqlite::Error>(),
+            Some(rusqlite::Error::SqliteFailure(e, _))
+                if matches!(
+                    e.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::ReadOnly
+                )
+        )
+    })
+}
+
+/// 重试整个连接初始化，兜底 `OPEN_LOCK` 覆盖不到的跨进程竞争。
+/// 初始化连接禁用 busy 等待；WAL、迁移和回收共用 1 秒的重试预算。
+fn retry_transient<T>(mut op: impl FnMut() -> Result<T>) -> Result<T> {
+    let started = Instant::now();
     loop {
-        match conn.pragma_update(None, "journal_mode", "WAL") {
-            Ok(()) => return Ok(()),
-            Err(rusqlite::Error::SqliteFailure(err, _))
-                if err.code == rusqlite::ErrorCode::DatabaseBusy && attempts < 100 =>
-            {
-                attempts += 1;
-                std::thread::sleep(std::time::Duration::from_millis(10));
+        match op() {
+            Ok(value) => return Ok(value),
+            Err(err) if is_transient_sqlite_error(&err) => {
+                let remaining = OPEN_RETRY_TIMEOUT.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    return Err(err);
+                }
+                std::thread::sleep(OPEN_RETRY_DELAY.min(remaining));
             }
-            Err(err) => return Err(err).context("切换 WAL 模式失败"),
+            Err(err) => return Err(err),
         }
     }
 }
@@ -897,16 +943,94 @@ mod tests {
     #[test]
     fn concurrent_open_on_fresh_directory() {
         let dir = tempfile::tempdir().unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
         let handles: Vec<_> = (0..8)
             .map(|_| {
                 let path = dir.path().to_path_buf();
-                std::thread::spawn(move || Store::open(&path).map(|_| ()))
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    Store::open(&path).map(|_| ())
+                })
             })
             .collect();
         for handle in handles {
             handle.join().unwrap().unwrap();
         }
         assert_eq!(Store::open(dir.path()).unwrap().lists().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn open_times_out_under_persistent_write_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let _keeper = Store::open(dir.path()).unwrap();
+        let blocker = Connection::open(dir.path().join(DB_FILE)).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+        let path = dir.path().to_path_buf();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let opener = std::thread::spawn(move || {
+            sender.send(Store::open(&path).map(|_| ())).unwrap();
+        });
+        // 留出调度余量；超时也先释放写锁，避免回归时测试阻塞数分钟。
+        let result = receiver.recv_timeout(OPEN_RETRY_TIMEOUT + Duration::from_secs(2));
+        blocker.execute_batch("ROLLBACK").unwrap();
+        opener.join().unwrap();
+        let error = result.expect("初始化应在重试预算内结束").unwrap_err();
+        assert!(is_transient_sqlite_error(&error), "{error:#}");
+        assert!(format!("{error:#}").contains("初始化数据库结构失败"));
+        assert_eq!(Store::open(dir.path()).unwrap().lists().unwrap().len(), 1);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn initialization_reopens_after_readonly_shm() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let mut store = Store::open(dir.path()).unwrap();
+            record_text(&mut store, "persisted", 1);
+        }
+        let shm = dir.path().join("history.sqlite3-shm");
+        fs::write(&shm, vec![0u8; 32768]).unwrap();
+        // FILE_SHARE_READ：暂时阻止 SQLite 打开可写的 -shm 句柄，迫使连接缓存 readonly。
+        let mut restriction = Some(
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&shm)
+                .unwrap(),
+        );
+        let mut attempts = 0;
+        let mut store = retry_transient(|| {
+            attempts += 1;
+            let result = Store::open_connection(dir.path(), &dir.path().join(BLOB_DIR));
+            if restriction.is_some() {
+                let error = result.err().expect("受限的 -shm 应触发 readonly");
+                assert!(
+                    error.chain().any(|cause| matches!(
+                        cause.downcast_ref::<rusqlite::Error>(),
+                        Some(rusqlite::Error::SqliteFailure(e, _))
+                            if e.code == rusqlite::ErrorCode::ReadOnly
+                    )),
+                    "{error:#}"
+                );
+                drop(restriction.take());
+                return Err(error);
+            }
+            result
+        })
+        .unwrap();
+        assert!(attempts >= 2);
+        assert_eq!(all(&store)[0].title, "persisted");
+        record_text(&mut store, "recovered", 2);
+        assert_eq!(all(&store)[0].title, "recovered");
+        let timeout: u64 = store
+            .conn
+            .pragma_query_value(None, "busy_timeout", |row| row.get(0))
+            .unwrap();
+        assert_eq!(timeout, BUSY_TIMEOUT.as_millis() as u64);
     }
 
     #[test]

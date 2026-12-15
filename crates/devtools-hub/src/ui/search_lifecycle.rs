@@ -221,7 +221,7 @@ impl HubApp {
                 .search
                 .as_ref()
                 .is_some_and(|handle| lock_search(handle).window_policy().mode.in_taskbar());
-        native_panel::set_search_dock_visible(visible);
+        self.translate_host.set_search_visible(visible);
     }
 
     /// 按开关创建 / 释放搜索模块（关闭时不再占线程，§4.4）。

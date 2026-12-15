@@ -15,7 +15,7 @@ path = "src/main.rs"
 # 在非 Windows 平台上对 Windows 实现做类型检查（只检查、不链接）：
 # cargo check -p devtools-hub --features windows-typecheck
 # 文字识别（`platform/windows/ocr.rs`）用的 windows crate 的 WinRT 部分只能在 Windows 上编译，不在检查范围内。
-windows-typecheck = ["dep:windows-sys"]
+windows-typecheck = ["dep:windows-sys", "devtools-translate/windows-typecheck"]
 
 [dependencies]
 anyhow.workspace = true
@@ -26,6 +26,7 @@ devtools-module-runtime.workspace = true
 devtools-tools.workspace = true
 devtools-search.workspace = true
 devtools-ui.workspace = true
+devtools-translate.workspace = true
 directories.workspace = true
 eframe.workspace = true
 egui.workspace = true

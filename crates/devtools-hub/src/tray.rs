@@ -40,6 +40,7 @@ pub struct Tray {
     pause: CheckMenuItem,
     show: MenuItem,
     search: MenuItem,
+    translate: MenuItem,
     snip: MenuItem,
     pin: MenuItem,
     update: MenuItem,
@@ -60,6 +61,12 @@ impl Tray {
             "search",
             search_label(settings),
             settings.search_enabled,
+            None,
+        );
+        let translate = MenuItem::with_id(
+            "translate",
+            label(settings, HotkeyAction::Translate),
+            settings.translate_enabled && devtools_translate::availability().is_ok(),
             None,
         );
         let tools = Submenu::new("工具", true);
@@ -88,6 +95,7 @@ impl Tray {
         let menu = Menu::with_items(&[
             &show,
             &search,
+            &translate,
             &tools,
             &pause,
             &PredefinedMenuItem::separator(),
@@ -124,6 +132,7 @@ impl Tray {
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| match event.id.as_ref() {
             "show" => controller::toggle_from_status_item(&shared, None),
             "search" => shared.post(AppEvent::ShowSearch(SearchEntry::Hotkey)),
+            "translate" => shared.post(AppEvent::ShowTranslate(None)),
             "pause" => {
                 shared.paused.fetch_xor(true, Ordering::Relaxed);
                 shared.post(AppEvent::PauseChanged);
@@ -177,6 +186,7 @@ impl Tray {
             pause,
             show,
             search,
+            translate,
             snip,
             pin,
             update,
@@ -195,6 +205,10 @@ impl Tray {
         self.search.set_text(search_label(settings));
         // 未启用时置灰并提示（§4.3：托盘层展示"文件搜索（未启用）"）。
         self.search.set_enabled(settings.search_enabled);
+        self.translate
+            .set_text(label(settings, HotkeyAction::Translate));
+        self.translate
+            .set_enabled(settings.translate_enabled && devtools_translate::availability().is_ok());
         self.snip.set_text(label(settings, HotkeyAction::Snip));
         self.pin.set_text(label(settings, HotkeyAction::Pin));
     }
@@ -248,6 +262,7 @@ fn label(settings: &Settings, action: HotkeyAction) -> String {
         HotkeyAction::Pin => "贴图（剪贴板中的图片）",
         // 文件搜索菜单项有单独的文字（含"未启用"提示），不会走到这里。
         HotkeyAction::Search => "文件搜索",
+        HotkeyAction::Translate => "翻译",
     };
     let spec = settings.hotkey(action);
     if spec.trim().is_empty() {
