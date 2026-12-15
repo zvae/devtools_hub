@@ -2,6 +2,7 @@
 """以标准库生成中英文静态官网，不依赖 Node 或前端运行时。"""
 
 import argparse
+import hashlib
 import html
 import json
 import os
@@ -23,6 +24,10 @@ def build(release_file=None):
         shutil.rmtree(output)
     output.mkdir()
     shutil.copytree(ROOT / "website/assets", output / "assets")
+    # 内容变化时使用新地址，避免 Pages 的缓存让用户继续看到旧样式。
+    stylesheet = output / "assets/style.css"
+    style_name = f"style-{hashlib.sha256(stylesheet.read_bytes()).hexdigest()[:12]}.css"
+    stylesheet.rename(stylesheet.with_name(style_name))
     shutil.copytree(ROOT / "docs/screenshots", output / "assets/screenshots")
     # 使用现有 256px 应用图标，避免导航加载 1.4MB 的设计原图。
     shutil.copy2(ROOT / "crates/devtools-hub/assets/icon.png", output / "assets/logo.png")
@@ -56,6 +61,7 @@ def build(release_file=None):
             "base": BASE,
             "canonical": canonical,
             "asset_path": "../assets/" if relative else "assets/",
+            "stylesheet": style_name,
             "home_path": "./",
             "language_path": "../" if relative else "en/",
             "readme_url": REPO + "/blob/main/" + readme,
@@ -126,7 +132,7 @@ def build(release_file=None):
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         '<meta name="robots" content="noindex"><title>Page not found — DevTools Hub</title>'
-        f'<link rel="stylesheet" href="{BASE}/assets/style.css"></head>'
+        f'<link rel="stylesheet" href="{BASE}/assets/{style_name}"></head>'
         f'<body><main class="wrap section"><p class="eyebrow">404</p><h1>Page not found / 页面未找到</h1>'
         f'<p><a href="{BASE}/">返回中文首页</a> · <a href="{BASE}/en/">English home</a></p></main></body></html>',
         encoding="utf-8",
