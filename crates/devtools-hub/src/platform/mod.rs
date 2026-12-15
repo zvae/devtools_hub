@@ -212,3 +212,18 @@ pub enum Anchor {
     /// 托盘 / 菜单栏图标旁边（点击图标）。macOS 直接读取状态栏窗口的位置，可以不带区域。
     StatusItem(Option<TrayRect>),
 }
+
+/// 测试里访问系统剪贴板 / AppKit 的全局串行锁。
+///
+/// 并行测试同时调用 macOS 系统框架偶发会从 Objective-C 抛出异常并越过 FFI 边界，
+/// 导致整个测试进程直接 abort（`Rust cannot catch foreign exceptions`）。
+#[cfg(all(test, target_os = "macos"))]
+static SYSTEM_UI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 取得系统界面测试锁；中毒时继续持有锁，避免后续测试一起失败。
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn lock_system_ui_test() -> std::sync::MutexGuard<'static, ()> {
+    SYSTEM_UI_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}

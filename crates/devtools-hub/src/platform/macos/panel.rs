@@ -812,6 +812,7 @@ mod drag_tests {
 
     #[test]
     fn missing_window_cancels_drag_and_stops_requesting_frames() {
+        let _guard = crate::platform::lock_system_ui_test();
         DRAG_OFFSET.with(|offset| *offset.borrow_mut() = Some(NSPoint::new(10.0, 20.0)));
         assert!(update_drag());
         assert!(!update_drag());

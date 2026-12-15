@@ -19,6 +19,8 @@ pub struct Pasteboard {
 impl Pasteboard {
     /// 系统通用剪贴板。
     pub fn general() -> Self {
+        #[cfg(test)]
+        let _guard = crate::platform::lock_system_ui_test();
         Self {
             inner: NSPasteboard::generalPasteboard(),
         }
@@ -26,6 +28,8 @@ impl Pasteboard {
 
     /// 指定名称的私有剪贴板（测试和调试用，不影响系统剪贴板）。
     pub fn named(name: &str) -> Self {
+        #[cfg(test)]
+        let _guard = crate::platform::lock_system_ui_test();
         Self {
             inner: NSPasteboard::pasteboardWithName(&NSString::from_str(name)),
         }
@@ -34,6 +38,8 @@ impl Pasteboard {
     /// 新建一个私有剪贴板（测试用，不影响系统剪贴板）。
     #[cfg(test)]
     pub fn unique() -> Self {
+        #[cfg(test)]
+        let _guard = crate::platform::lock_system_ui_test();
         Self {
             inner: NSPasteboard::pasteboardWithUniqueName(),
         }
@@ -48,6 +54,8 @@ impl Pasteboard {
     /// 释放私有剪贴板。
     #[cfg(test)]
     pub fn release(&self) {
+        #[cfg(test)]
+        let _guard = crate::platform::lock_system_ui_test();
         // objc2-app-kit 没有生成这个方法的绑定。
         // SAFETY: `-[NSPasteboard releaseGlobally]` 无参数、无返回值。
         unsafe {
@@ -57,11 +65,15 @@ impl Pasteboard {
 
     /// 剪贴板的修改序号，每次写入都会变；监听线程据此发现新内容。
     pub fn change_count(&self) -> isize {
+        #[cfg(test)]
+        let _guard = crate::platform::lock_system_ui_test();
         self.inner.changeCount()
     }
 
     /// 只读取类型列表，用于在读取大块数据之前先做隐私标记判断。
     pub fn types(&self) -> Vec<String> {
+        #[cfg(test)]
+        let _guard = crate::platform::lock_system_ui_test();
         autoreleasepool(|_| {
             self.inner
                 .pasteboardItems()
@@ -90,6 +102,8 @@ impl Pasteboard {
     }
 
     pub fn read_with_limit(&self, limit: usize) -> Result<Snapshot, ReadError> {
+        #[cfg(test)]
+        let _guard = crate::platform::lock_system_ui_test();
         autoreleasepool(|_| {
             let mut remaining = limit;
             let Some(items) = self.inner.pasteboardItems() else {
@@ -145,6 +159,8 @@ impl Pasteboard {
 
     /// 写入快照，返回写入后的 changeCount（调用方据此让监听线程跳过这次自己的写入）。
     pub fn write(&self, snapshot: &Snapshot) -> isize {
+        #[cfg(test)]
+        let _guard = crate::platform::lock_system_ui_test();
         autoreleasepool(|_| {
             let items: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = snapshot
                 .items

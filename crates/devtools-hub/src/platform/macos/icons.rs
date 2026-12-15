@@ -10,6 +10,8 @@ use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
 /// 返回应用图标的 PNG 数据，边长约为 `size` 像素。找不到应用时返回 `None`。
 pub fn app_icon_png(bundle_id: &str, size: f64) -> Option<Vec<u8>> {
+    #[cfg(test)]
+    let _guard = crate::platform::lock_system_ui_test();
     autoreleasepool(|_| {
         let workspace = NSWorkspace::sharedWorkspace();
         let url =
@@ -29,6 +31,8 @@ pub fn app_icon_png(bundle_id: &str, size: f64) -> Option<Vec<u8>> {
 /// 走 `NSWorkspace::iconForFile`，得到的是系统为该文件类型绘制的图标（Finder 同款，
 /// 对 `.app`、磁盘映像、Office 文档等都会用各自的应用图标）。
 pub fn file_icon_rgba(path: &Path, size: u32) -> Option<(u32, u32, Vec<u8>)> {
+    #[cfg(test)]
+    let _guard = crate::platform::lock_system_ui_test();
     let size = size.clamp(8, 256);
     let path = NSString::from_str(path.to_str()?);
     autoreleasepool(|_| {

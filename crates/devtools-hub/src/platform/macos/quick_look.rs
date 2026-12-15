@@ -74,6 +74,8 @@ const CONTENT_THUMBNAIL: usize = 1 << 2;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(in crate::platform) fn thumbnail(path: &Path, size: u32) -> Option<(u32, u32, Vec<u8>)> {
+    #[cfg(test)]
+    let _guard = crate::platform::lock_system_ui_test();
     if !std::fs::metadata(path).ok()?.is_file() {
         return None;
     }
