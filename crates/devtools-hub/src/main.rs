@@ -20,6 +20,7 @@ mod controller;
 #[cfg(any(target_os = "macos", windows))]
 mod hotkey;
 mod keys;
+mod licenses;
 #[cfg(any(target_os = "macos", windows))]
 mod middle_click;
 #[cfg(any(target_os = "macos", windows))]
@@ -61,6 +62,8 @@ pub struct Args {
     pub snip: bool,
     /// 启动后把这张图片贴到屏幕上（对应 Snipaste 的命令行 `paste --files`）。
     pub pin: Option<PathBuf>,
+    /// 导出内嵌许可后退出，不初始化监听、更新或图形界面。
+    pub license_file: Option<PathBuf>,
 }
 
 /// `--help` 的输出。
@@ -76,6 +79,7 @@ const HELP: &str = "DevTools Hub 剪贴板历史
   --pasteboard <名称>    监听指定名称的私有剪贴板（调试用，仅 macOS，不影响系统剪贴板）
   --snip                 启动后立即截屏
   --pin <图片>           启动后把图片贴到屏幕上
+  --licenses <新文件>     导出许可 HTML 后退出（不覆盖已有文件）
   -h, --help             显示帮助";
 
 impl Args {
@@ -94,6 +98,10 @@ impl Args {
                 }
                 "--snip" => args.snip = true,
                 "--pin" => args.pin = Some(iter.next().ok_or("--pin 需要一张图片")?.into()),
+                "--licenses" => {
+                    args.license_file =
+                        Some(iter.next().ok_or("--licenses 需要一个新文件路径")?.into())
+                }
                 // 内部参数，不在帮助中列出。
                 "--after-update" => args.after_update = true,
                 "-h" | "--help" => return Ok(None),
@@ -137,6 +145,11 @@ fn main() -> anyhow::Result<()> {
             std::process::exit(2);
         }
     };
+
+    if let Some(path) = &args.license_file {
+        licenses::export(path).context("导出许可失败")?;
+        return Ok(());
+    }
 
     let data_dir = settings::resolve_data_dir(args.data_dir.clone())?;
     // 同一数据目录只允许一个实例，否则会重复记录、重复注册快捷键。

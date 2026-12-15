@@ -1,7 +1,4 @@
-//! 鼠标中键快捷面板：在鼠标处列出能处理选中内容的功能。
-//!
-//! 对应 uTools 的超级面板（7.x 中内部叫 voicePanel）：标题是“选中的文本 389 个”，
-//! 下面列出匹配到的功能；没有选中内容时列出常用功能。
+//! 鼠标中键快捷面板：显示读取到的选区信息及可处理该内容的工具入口。
 
 use egui::{Align, Align2, Color32, FontId, Key, Modifiers, Rect, Sense, Stroke, Ui, Vec2};
 

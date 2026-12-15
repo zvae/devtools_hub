@@ -1,8 +1,6 @@
 //! 全局快捷键。
 //!
-//! PasteNow 的 `CarbonShortcutManager` 调用 Carbon 的 `RegisterEventHotKey`；
-//! global-hotkey 在 macOS 上用的是同一个 API，在 Windows 上用 `RegisterHotKey`，都不需要额外权限。
-//! Snipaste 的截屏 / 贴图快捷键同样是 `RegisterEventHotKey`（它链接了 QxtGlobalShortcut）。
+//! 使用 global-hotkey 注册和分发热键；其 macOS 和 Windows 后端使用各自的系统热键接口。
 
 use std::collections::HashMap;
 use std::str::FromStr;

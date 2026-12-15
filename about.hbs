@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DevTools Hub — 第三方许可</title>
+<style>
+body { max-width: 960px; margin: 2rem auto; padding: 0 1rem; font-family: sans-serif; line-height: 1.6; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 1rem; background: #f4f4f4; }
+</style>
+</head>
+<body>
+<h1>DevTools Hub — 第三方许可</h1>
+<p>依据 Cargo.lock 生成；覆盖 macOS arm64 和 Windows x64 的依赖，可能包含本平台未使用的项目。下列内容保留各权利人的原始声明。</p>
+{{#each licenses}}
+<section>
+<h2>{{name}}</h2>
+<ul>
+{{#each used_by}}
+<li>{{crate.name}} {{crate.version}} — {{crate.repository}}</li>
+{{/each}}
+</ul>
+<pre>{{text}}</pre>
+</section>
+{{/each}}
+</body>
+</html>

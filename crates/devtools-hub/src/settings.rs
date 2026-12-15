@@ -16,7 +16,7 @@ const SETTINGS_FILE: &str = "settings.json";
 pub const DATA_DIR_ENV: &str = "DEVTOOLS_HUB_DATA_DIR";
 
 /// 默认唤起快捷键。
-/// macOS 与 PasteNow 一致（偏好里 carbonKeyCode = 9, carbonModifiers = cmdKey|shiftKey）；
+/// macOS 默认使用 Cmd+Shift+V；
 /// Windows 上 Win+V 是系统剪贴板历史、Ctrl+Shift+V 常被用作“粘贴为纯文本”，因此用 Alt+Shift+V。
 #[cfg(target_os = "macos")]
 pub const DEFAULT_HOTKEY: &str = "Cmd+Shift+V";

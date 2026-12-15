@@ -1,4 +1,4 @@
-//! 来源应用图标与文件图标（PasteNow 把图标存在 `ZAPPLICATION.ZICON`，这里按需从系统读取并缓存）。
+//! 来源应用图标与文件图标：按需从系统读取并缓存。
 
 use std::path::Path;
 

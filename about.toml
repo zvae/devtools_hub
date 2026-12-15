@@ -1,0 +1,27 @@
+# 多重许可优先选择 MIT；字体的 AND 条件仍须全部满足。
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "CC0-1.0",
+    "Unlicense",
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+    "BSL-1.0",
+]
+targets = ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
+ignore-dev-dependencies = true
+# 保留构建依赖，避免漏掉生成物带入的代码或资源。
+ignore-build-dependencies = false
+
+# 仅为已核查的组件接受这些许可；升级时同时核对源码与分发声明。
+[option-ext]
+accepted = ["MPL-2.0"]
+
+[webpki-root-certs]
+accepted = ["CDLA-Permissive-2.0"]

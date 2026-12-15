@@ -6,7 +6,7 @@
 
 ## 项目概览
 
-DevTools Hub：剪贴板历史管理器（参照 PasteNow），附带鼠标中键快捷面板（参照 uTools）、截屏 / 标注 / 贴图（参照 Snipaste）、滚动截图与文字提取（参照微信）、JSON 编辑器。
+DevTools Hub：剪贴板历史管理器，附带鼠标中键快捷面板、截屏 / 标注 / 贴图、滚动截图、文字提取与 JSON 编辑器。
 
 - Rust workspace（edition 2021，MSRV 1.95），GUI 用 egui / eframe
 - 仅支持 macOS 与 Windows；两个平台各自实现在 `crates/devtools-hub/src/platform/{macos,windows}/`，对外暴露相同的模块和函数，编译时按目标系统二选一
@@ -79,7 +79,7 @@ chore: 版本升到 0.1.6
 - **依赖克制**：objc2 / windows 系列只启用用到的类与特性（见根 `Cargo.toml`，改了要说明）；能不引新依赖就不引
 - **UI 一致性**：macOS 遵循系统习惯（如关闭按钮放左上角红绿灯位置），Windows 遵循 Windows 习惯；两个平台的交互差异记录在 README 的“两个平台的差异”表
 - 剪贴板、模拟按键等系统调用会真实影响用户环境，相关测试要么用私有命名剪贴板（`--pasteboard`），要么标记 `#[ignore]` 手动跑，不许碰系统剪贴板
-- egui 多视口（截屏遮罩、贴图）有坑，改之前先读 `docs/Snipaste截图贴图实现分析.md` 的“egui 多视口的几处坑”
+- egui 多视口（截屏遮罩、贴图）有坑，改之前先读 `docs/截图与贴图实现说明.md` 的“egui 多视口的几处坑”
 
 ## 完成标准
 

@@ -1,0 +1,14 @@
+Font copyright notices from the name tables of the unmodified TTF files in
+epaint_default_fonts 0.36.2 (crates.io package):
+
+Hack-Regular.ttf:
+Copyright (c) 2018 Source Foundry Authors / Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved.
+
+NotoEmoji-Regular.ttf:
+Copyright 2013 Google Inc. All Rights Reserved.
+
+Ubuntu-Light.ttf:
+Copyright 2011 Canonical Ltd.  Licensed under the Ubuntu Font Licence 1.0
+
+emoji-icon-font.ttf:
+See emoji-icon-font-mit-license.txt for the copyright and permission notice.

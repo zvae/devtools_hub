@@ -1,9 +1,4 @@
-//! 开机启动。
-//!
-//! PasteNow 在 `Contents/Library/LoginItems/PasteNowHelper.app` 中放了一个辅助应用，
-//! 通过 ServiceManagement 注册为登录项（这要求应用以 .app 包形式签名分发）。
-//! 这里用更通用的 LaunchAgent：在 `~/Library/LaunchAgents` 写入 plist，
-//! 无论是 `cargo run` 出来的可执行文件还是打包后的 .app 都能工作。
+//! macOS 登录启动：通过用户 LaunchAgent 管理本应用的开机启动。
 
 use std::fs;
 use std::path::PathBuf;

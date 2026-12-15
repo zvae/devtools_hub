@@ -44,6 +44,8 @@ Desktop.ini
 *.tmp
 *.bak
 *.orig
+# MPL 组件的原始 Cargo 清单属于随包提供的源码，不是编辑器备份。
+!/licenses/option-ext-0.2.0/Cargo.toml.orig
 
 # 环境变量与密钥
 .env

@@ -1,10 +1,6 @@
-//! 模拟 ⌘V 粘贴、⌘C 复制。
+//! macOS 键盘事件与权限检查。
 //!
-//! PasteNow 导入了 `CGEventSourceCreate` / `CGEventCreateKeyboardEvent` /
-//! `CGEventSetFlags` / `CGEventPost`，并用 `AXIsProcessTrustedWithOptions` 申请辅助功能权限；
-//! 用 `TISCopyCurrentASCIICapableKeyboardLayoutInputSource` + `UCKeyTranslate` 找到当前键盘布局下
-//! 字母 V 的键码（日志 “Simulate paste item: no avaiable key code”）。这里是同样的实现。
-//! 鼠标中键快捷面板读取选中文本时，与 uTools 一样模拟 ⌘C（`simulateKeyboardTap("c","command")`）。
+//! 使用系统事件接口模拟复制、粘贴等组合键，并处理键盘布局和辅助功能权限。
 
 use std::ffi::c_void;
 use std::ptr;

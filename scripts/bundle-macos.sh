@@ -12,7 +12,10 @@ set -euo pipefail
 ROOT=${0:A:h:h}
 cd "$ROOT"
 
-cargo build --release -p devtools-hub
+# 许可生成失败时立即停止，避免发布不含第三方声明的安装包。
+mkdir -p target
+cargo about generate --workspace --locked --fail -o target/THIRD_PARTY_LICENSES.html about.hbs
+cargo build --locked --release -p devtools-hub
 
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 APP="$ROOT/target/release/DevTools Hub.app"
@@ -20,6 +23,9 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/devtools-hub "$APP/Contents/MacOS/devtools-hub"
 cp crates/devtools-hub/assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp LICENSE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
+# 此报告由 build.rs 加入项目及字体声明后嵌入程序；导出同一份内容到 .app。
+target/release/devtools-hub --licenses "$APP/Contents/Resources/THIRD_PARTY_LICENSES.html"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
