@@ -10,7 +10,7 @@ use std::ptr::null_mut;
 
 use anyhow::{bail, Result};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
@@ -20,12 +20,12 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowRect,
-    GetWindowThreadProcessId, IsWindow, IsWindowVisible, SetForegroundWindow, SetWindowPos,
-    ShowWindow, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
-    SW_SHOWNOACTIVATE,
+    GetWindowThreadProcessId, IsWindow, IsWindowVisible, PostMessageW, SetForegroundWindow,
+    SetWindowPos, ShowWindow, HTCAPTION, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WM_LBUTTONUP, WM_NCLBUTTONDOWN,
 };
 
 use super::workspace;
@@ -40,6 +40,8 @@ thread_local! {
     static PREVIOUS: Cell<HWND> = const { Cell::new(null_mut()) };
     /// 被 [`wake`] 临时摆到屏幕外时，面板原来的位置。
     static WAKING: Cell<Option<RECT>> = const { Cell::new(None) };
+    /// 面板是否正由 [`start_drag`] 发起的系统拖动移动中（结束时见 [`finish_drag`]）。
+    static DRAGGING: Cell<bool> = const { Cell::new(false) };
 }
 
 /// 面板窗口句柄；不在主线程或尚未绑定时为空。
@@ -165,9 +167,45 @@ unsafe fn end_wake(hwnd: HWND) {
     }
 }
 
-/// 拖动面板：Windows 上 winit 的 `drag_window` 可靠，返回 false 交给它处理。
+/// 拖动面板：由系统完成移动，返回是否已交给系统。
+///
+/// 不交给 winit 的 `drag_window`：egui-winit 只在 `window.has_focus()` 为真时才调用它，而托盘 / 热键
+/// 弹出面板后 winit 记录的焦点状态可能与系统不一致（面板已经是前台窗口，winit 却认为没有焦点，
+/// 见 `ui::HubApp::handle_focus`），这时拖动会被悄悄丢掉。这里按系统状态判断，并发送与 winit 相同的消息。
 pub fn start_drag() -> bool {
-    false
+    let hwnd = window();
+    // SAFETY: 只读查询。
+    if hwnd.is_null() || unsafe { GetForegroundWindow() } != hwnd {
+        return false;
+    }
+    let cursor = unsafe { cursor_position() };
+    // SAFETY: hwnd 是已绑定的面板窗口；拖动期间按住鼠标的是本窗口，释放它的鼠标捕获后再开始系统拖动。
+    unsafe {
+        ReleaseCapture();
+        PostMessageW(
+            hwnd,
+            WM_NCLBUTTONDOWN,
+            HTCAPTION as WPARAM,
+            pack_point(cursor),
+        );
+    }
+    DRAGGING.with(|dragging| dragging.set(true));
+    true
+}
+
+/// 系统拖动结束（松开鼠标）。移动循环会吞掉鼠标抬起事件，给 winit 补发一个，
+/// 界面才知道按键已松开（winit 自己拖动窗口时也是这样做的）。
+pub(super) fn finish_drag(hwnd: HWND) {
+    if hwnd.is_null() || !DRAGGING.with(|dragging| dragging.replace(false)) {
+        return;
+    }
+    // SAFETY: hwnd 是已绑定的面板窗口。
+    unsafe { PostMessageW(hwnd, WM_LBUTTONUP, 0, 0) };
+}
+
+/// 把屏幕坐标打包成鼠标消息的 `lParam`（低 16 位 x、高 16 位 y，可以有负数）。
+fn pack_point(point: POINT) -> LPARAM {
+    ((point.y as isize & 0xFFFF) << 16) | (point.x as isize & 0xFFFF)
 }
 
 /// 面板正在显示且处于前台。
@@ -380,8 +418,9 @@ unsafe fn position(hwnd: HWND, anchor: Anchor) {
             (center.x - width / 2, y, work)
         }
     };
-    let x = x.clamp(work.left + 4, (work.right - width - 4).max(work.left));
-    let y = y.clamp(work.top + 4, (work.bottom - height - 4).max(work.top));
+    // 窗口比工作区还大时（换到更小的显示器）下限可能超过上限，`clamp` 会 panic：下限不超过上限。
+    let x = x.clamp(work.left + 4, (work.right - width - 4).max(work.left + 4));
+    let y = y.clamp(work.top + 4, (work.bottom - height - 4).max(work.top + 4));
     SetWindowPos(
         hwnd,
         null_mut(),

@@ -13,7 +13,7 @@ pub use devtools_ui::widgets::*;
 /// 栏的空白处可以拖动窗口。先于栏里的控件注册，后添加的控件会覆盖它。
 pub(super) fn drag_window(ui: &mut Ui, rect: Rect) {
     let drag = ui.interact(rect, ui.id().with("drag-window"), Sense::drag());
-    // macOS 由平台层逐帧拖动，Windows 交给 winit。
+    // 两个平台都由平台层发起：macOS 逐帧移动，Windows 交给系统的移动循环。
     if drag.drag_started() {
         start_window_drag(ui.ctx());
     }

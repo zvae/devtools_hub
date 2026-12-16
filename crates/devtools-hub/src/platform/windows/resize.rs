@@ -13,6 +13,8 @@
 //! 注意这条边框会占掉客户区最外面几个像素：面板右侧的滚动条平时只有两个像素宽，
 //! 但 egui 的滚动条交互矩形按展开后的宽度算（`bar_width`，默认 10），所以剩下的一段
 //! 仍然够鼠标移上去把它展开。
+//!
+//! 面板的系统拖动结束时也经由这里通知 `panel`（补发鼠标抬起事件）。
 
 use std::mem::zeroed;
 
@@ -26,6 +28,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 /// `WM_NCHITTEST`。
 const WM_NCHITTEST: u32 = 0x0084;
+/// `WM_EXITSIZEMOVE`（移动或缩放结束）。
+const WM_EXITSIZEMOVE: u32 = 0x0232;
 
 /// 缩放边框的宽度（逻辑像素）。与带标题栏的窗口大致相当。
 const BORDER: f64 = 5.0;
@@ -51,6 +55,10 @@ unsafe extern "system" fn proc(
     _subclass: usize,
     _data: usize,
 ) -> LRESULT {
+    // 面板的系统拖动结束：补发鼠标抬起事件（见 `panel::finish_drag`）。
+    if msg == WM_EXITSIZEMOVE {
+        super::panel::finish_drag(hwnd);
+    }
     if msg == WM_NCHITTEST {
         // SAFETY: 参数由系统传入，hwnd 是本窗口。
         if let Some(hit) = unsafe { hit_test(hwnd, lparam) } {

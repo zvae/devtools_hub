@@ -87,3 +87,14 @@ winit 只在状态**变化**时发 `WindowEvent::Focused`。面板弹出时 `is_
 - **事件驱动的状态机在事件源本身出错时会静默失效**。信号不可靠时，兜底轮询不是丑代码，是必需的正确性保证。
 - **同一路径上的相邻假设要一起查**。修好"失焦不隐藏"之后，同一条路径上"前一个程序是谁"的假设同样是错的，两个 bug 有同一个前提。
 - **验证要能证伪**。"日志里出现了正确的程序名"不足以证明回退逻辑生效（可能前台本来就是它）；加一条只有修复后才成立的观测（焦点归还到哪个窗口）才能真正证伪。
+
+## 后续：托盘弹出后顶栏拖不动（2026-12-16）
+
+同一个前提引出的第三个问题。现象：点托盘图标打开面板（切到双栏后更容易注意到），按住顶栏空白处拖动，有概率拖不动；热键弹出后偶尔也会。macOS 正常。
+
+- **链路**：Windows 上拖动原来交给 winit——`ViewportCommand::StartDrag` → egui-winit 调 `window.drag_window()` → winit 发 `WM_NCLBUTTONDOWN(HTCAPTION)`。
+- **根因**：egui-winit 0.36 只在 `window.has_focus()` 为真时才调用 `drag_window()`，否则什么都不做（也不打日志）。托盘 / 热键弹出后，`has_focus()` 正是本文开头说的那个不可靠状态。临时日志实测：拖不动的那些轮次里，系统层面板是活动窗口（`GetForegroundWindow`），winit 的焦点标记一直是 `false`；切到别的程序再切回来（winit 重新收到失焦 / 聚焦）后拖动恢复。与切换双栏无关，只是让用户在面板上多停留、更容易碰上。
+- **修复**（`platform/windows/panel.rs`）：Windows 的 `panel::start_drag` 改为自己发起——面板是前台窗口（问系统）时，`ReleaseCapture` 后发与 winit 相同的 `WM_NCLBUTTONDOWN(HTCAPTION)`，不再经过 `has_focus()` 判断。系统移动循环会吞掉鼠标抬起事件，所以 `resize` 的子类过程在 `WM_EXITSIZEMOVE` 时补发 `WM_LBUTTONUP`（winit 自己拖动时也是这样做的），界面才知道按键已松开。
+- **顺带修掉**：`panel::position` 在窗口比显示器工作区还宽 / 高时 `clamp` 的下限大于上限，直接 panic（换成更小的显示器后会触发）。
+- **验证**：用真实托盘点击驱动（`Shell_NotifyIconGetRect` + `mouse_event`），4 轮里拖动前点布局按钮正常切换、顶栏拖动正常、拖动后再点正常、托盘收起正常。macOS 路径未改动（仍是逐帧移动）。
+- **测试脚本的坑**：模拟点击前先把窗口摆回屏幕内——拖动测试会把窗口一步步推出屏幕，之后的点击都落在屏幕外，看起来像"按钮点不动"，差点误判成回归。
