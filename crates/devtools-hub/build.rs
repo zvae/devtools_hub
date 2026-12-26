@@ -1,6 +1,20 @@
 //! Windows：把程序图标和名称嵌入 exe（资源管理器、任务管理器中显示）。
 //! macOS 的应用图标由 scripts/bundle-macos.sh 放进 .app。
 
+/// Windows 应用清单：显式声明按显示器感知 DPI（PerMonitorV2），
+/// 避免仅依赖运行时调用时被系统兼容选项（如 `~ HIGHDPIAWARE`）压制或降级。
+#[cfg(windows)]
+const WINDOWS_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+    </windowsSettings>
+  </application>
+</assembly>
+"#;
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     embed_licenses();
@@ -13,6 +27,7 @@ fn main() {
             // 任务管理器把 FileDescription 当作程序名显示，默认是包名 devtools-hub。
             .set("FileDescription", "DevTools Hub")
             .set("ProductName", "DevTools Hub")
+            .set_manifest(WINDOWS_MANIFEST)
             .compile()
             .expect("嵌入 Windows 程序资源失败");
     }

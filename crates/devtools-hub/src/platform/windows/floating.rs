@@ -133,37 +133,87 @@ fn set_cloaked(hwnd: HWND, cloaked: bool) {
     }
 }
 
+/// 计算使遮罩客户区精确对齐到 `target`（物理像素 `[x, y, 宽, 高]`）所需的窗口矩形。
+///
+/// 已经精确对齐时返回 `None`；窗口带有不可见边框，或跨显示器移动后被 winit 的 `WM_DPICHANGED`
+/// 按旧/新缩放比例错误重算尺寸时，返回修正后的窗口矩形 `[x, y, 宽, 高]`。
+fn overlay_window_rect(
+    target: [i32; 4],
+    window: RECT,
+    client: RECT,
+    origin: POINT,
+) -> Option<[i32; 4]> {
+    let [x, y, width, height] = target;
+    let client_width = client.right - client.left;
+    let client_height = client.bottom - client.top;
+    if origin.x == x && origin.y == y && client_width == width && client_height == height {
+        return None;
+    }
+    let left = origin.x - window.left;
+    let top = origin.y - window.top;
+    let extra_width = (window.right - window.left) - client_width;
+    let extra_height = (window.bottom - window.top) - client_height;
+    Some([x - left, y - top, width + extra_width, height + extra_height])
+}
+
 /// 按物理像素把遮罩的客户区摆到 `frame`，并置顶。
 ///
-/// winit 的无边框窗口保留了部分边框样式，客户区不一定与窗口矩形重合（录屏里遮罩收起时整个画面错开了约 1 像素）：
-/// 先摆好窗口，再按客户区与目标的偏差修正一次。
+/// 有两类偏差需要修正：
+/// 1. winit 的无边框窗口保留了部分边框样式，客户区不一定与窗口矩形重合；
+/// 2. 跨不同缩放比例的显示器移动时，Windows 会在 `SetWindowPos` 内同步发送 `WM_DPICHANGED`，
+///    winit 0.30 会拿已经是目标屏物理尺寸的客户区宽高再乘以 `new_scale / old_scale`，把窗口改错大小。
+///
+/// 首次 `SetWindowPos` 完成后窗口已切到目标屏 DPI，再按实测客户区与目标 `frame` 的偏差补摆一次即可恢复。
 ///
 /// SAFETY: hwnd 是本线程的窗口。
 unsafe fn place_overlay(hwnd: HWND, frame: [f64; 4], flags: u32) {
-    let [x, y, width, height] = frame.map(|v| v as i32);
+    let target = frame.map(|v| v.round() as i32);
+    let [x, y, width, height] = target;
     SetWindowPos(hwnd, HWND_TOPMOST, x, y, width, height, flags);
-    let mut window: RECT = zeroed();
-    let mut client: RECT = zeroed();
-    let mut origin = POINT { x: 0, y: 0 };
-    if GetWindowRect(hwnd, &mut window) == 0
-        || GetClientRect(hwnd, &mut client) == 0
-        || ClientToScreen(hwnd, &mut origin) == 0
-    {
-        return;
-    }
-    let (left, top) = (origin.x - window.left, origin.y - window.top);
-    let extra_width = (window.right - window.left) - client.right;
-    let extra_height = (window.bottom - window.top) - client.bottom;
-    if left != 0 || top != 0 || extra_width != 0 || extra_height != 0 {
+    for attempt in 0..3 {
+        let mut window: RECT = zeroed();
+        let mut client: RECT = zeroed();
+        let mut origin = POINT { x: 0, y: 0 };
+        if GetWindowRect(hwnd, &mut window) == 0
+            || GetClientRect(hwnd, &mut client) == 0
+            || ClientToScreen(hwnd, &mut origin) == 0
+        {
+            return;
+        }
+        let Some([nx, ny, nw, nh]) = overlay_window_rect(target, window, client, origin) else {
+            return;
+        };
+        tracing::debug!(
+            ?hwnd,
+            attempt,
+            ?target,
+            client_pos = ?(origin.x, origin.y),
+            client_size = ?(client.right - client.left, client.bottom - client.top),
+            corrected = ?(nx, ny, nw, nh),
+            "截屏遮罩：修正客户区位置与尺寸"
+        );
         SetWindowPos(
             hwnd,
             HWND_TOPMOST,
-            x - left,
-            y - top,
-            width + extra_width,
-            height + extra_height,
+            nx,
+            ny,
+            nw,
+            nh,
             flags | SWP_NOACTIVATE,
         );
+    }
+    let mut client: RECT = zeroed();
+    let mut origin = POINT { x: 0, y: 0 };
+    if GetClientRect(hwnd, &mut client) != 0 && ClientToScreen(hwnd, &mut origin) != 0 {
+        let actual = [
+            origin.x,
+            origin.y,
+            client.right - client.left,
+            client.bottom - client.top,
+        ];
+        if actual != target {
+            tracing::warn!(?hwnd, ?target, ?actual, "截屏遮罩：多次修正后客户区仍未对齐目标显示器");
+        }
     }
 }
 
@@ -591,6 +641,55 @@ fn set_topmost(on: bool) {
             0,
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    #[test]
+    fn overlay_rect_skips_when_client_matches_target() {
+        let target = [1920, 0, 2560, 1440];
+        let window = rect(1919, -1, 4481, 1441);
+        let client = rect(0, 0, 2560, 1440);
+        let origin = POINT { x: 1920, y: 0 };
+        assert_eq!(overlay_window_rect(target, window, client, origin), None);
+    }
+
+    #[test]
+    fn overlay_rect_corrects_border_offset() {
+        // 客户区尺寸对了，但因不可见边框导致客户区左上角偏移 1 像素。
+        let target = [0, 0, 3840, 2160];
+        let window = rect(0, 0, 3842, 2162);
+        let client = rect(0, 0, 3840, 2160);
+        let origin = POINT { x: 1, y: 1 };
+        assert_eq!(
+            overlay_window_rect(target, window, client, origin),
+            Some([-1, -1, 3842, 2162])
+        );
+    }
+
+    #[test]
+    fn overlay_rect_corrects_mixed_dpi_resize() {
+        // 跨屏移动后 WM_DPICHANGED 把 1920×1080 误缩成 1280×720（且带边框偏移）。
+        let target = [2560, 0, 1920, 1080];
+        let window = rect(2565, 2, 3847, 724);
+        let client = rect(0, 0, 1280, 720);
+        let origin = POINT { x: 2566, y: 3 };
+        assert_eq!(
+            overlay_window_rect(target, window, client, origin),
+            Some([2559, -1, 1922, 1082])
         );
     }
 }
