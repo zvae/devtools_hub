@@ -1085,8 +1085,7 @@ impl SnipSession {
             Tool::Mosaic => {
                 let block = (MOSAIC_BLOCK * view.scale).round();
                 let (source, offset) = self.mark_source();
-                Mark::Mosaic(Mosaic::new(&source, point - offset, width, block))
-                    .shifted(offset)
+                Mark::Mosaic(Mosaic::new(source, point - offset, width, block)).shifted(offset)
             }
             Tool::Number => {
                 let number = self.marks.next_number();
@@ -1111,12 +1110,11 @@ impl SnipSession {
     }
 
     /// 拖动中更新正在画的标注（限制在选区里）。
-    fn update_mark(&mut self, start: Pos2, point: Pos2, view: &View) {
+    fn update_mark(&mut self, start: Pos2, point: Pos2, _view: &View) {
         let Some(selection) = self.selection else {
             return;
         };
         let point = point.clamp(selection.min, selection.max);
-        let (source, offset) = self.mark_source();
         match &mut self.draft {
             Some(Mark::Shape { rect, .. }) => *rect = Rect::from_two_pos(start, point),
             Some(Mark::Arrow { to, .. }) => *to = point,
@@ -1133,11 +1131,15 @@ impl SnipSession {
                     .last()
                     .is_none_or(|last| (point - *last).length() >= 1.0) =>
             {
-                // 将点换算回 source 局部坐标采样，再把新格子加回 offset。
+                // 仅在真正扩展马赛克时借用底图，避免每帧克隆全屏截图。
+                let (source, offset) = match &self.editing {
+                    Some(editing) => (editing.image.as_ref(), editing.rect.min.to_vec2()),
+                    None => (&self.capture.image, Vec2::ZERO),
+                };
                 let prev_len = mosaic.cells.len();
                 let local = point - offset;
                 mosaic.points.iter_mut().for_each(|p| *p -= offset);
-                mosaic.extend(&source, local);
+                mosaic.extend(source, local);
                 mosaic.points.iter_mut().for_each(|p| *p += offset);
                 for (cell, _) in &mut mosaic.cells[prev_len..] {
                     *cell = cell.translate(offset);
@@ -1145,7 +1147,6 @@ impl SnipSession {
             }
             _ => {}
         }
-        let _ = view;
     }
 
     /// 松开鼠标：保留画好的标注（太小的矩形、太短的箭头当作误点丢掉）。
@@ -1159,7 +1160,7 @@ impl SnipSession {
                     let (source, offset) = self.mark_source();
                     let sigma = self.style.size.blur_sigma() * view.scale;
                     self.marks
-                        .push(Mark::Blur(Blur::new(&source, rect, sigma, offset)));
+                        .push(Mark::Blur(Blur::new(source, rect, sigma, offset)));
                 }
             }
             return;
@@ -1175,11 +1176,11 @@ impl SnipSession {
     }
 
     /// 当前标注采样的源图像及其在整张截图中的左上角偏移（编辑贴图时用贴图原图）。
-    fn mark_source(&self) -> (Arc<RgbaImage>, Vec2) {
+    fn mark_source(&self) -> (&RgbaImage, Vec2) {
         if let Some(editing) = &self.editing {
-            (editing.image.clone(), editing.rect.min.to_vec2())
+            (editing.image.as_ref(), editing.rect.min.to_vec2())
         } else {
-            (Arc::new(self.capture.image.clone()), Vec2::ZERO)
+            (&self.capture.image, Vec2::ZERO)
         }
     }
 

@@ -44,6 +44,8 @@ const POINTS_PER_STEP: f32 = 40.0;
 const FRAME_TRUST: Duration = Duration::from_millis(400);
 /// 提示文字显示的时长。
 const TIP_DURATION: Duration = Duration::from_millis(1100);
+/// 鼠标悬停静止多久后触发后台 OCR（避免刚贴出来或快速拖动 / 缩放时抢占 CPU）。
+const OCR_HOVER_DELAY: Duration = Duration::from_millis(250);
 
 /// 右键菜单和快捷键对应的操作。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -93,6 +95,7 @@ struct PinState {
     ocr_worker: Option<std::thread::JoinHandle<()>>,
     ocr: PinOcr,
     ocr_gen: u64,
+    hover_since: Option<Instant>,
     #[cfg(test)]
     ocr_recognizer: Option<fn(&RgbaImage) -> anyhow::Result<Vec<ocr::Line>>>,
     text_sel: Option<ocr::Selection>,
@@ -207,6 +210,7 @@ impl Pin {
             ocr_worker: None,
             ocr: PinOcr::Idle,
             ocr_gen: 0,
+            hover_since: None,
             #[cfg(test)]
             ocr_recognizer: None,
             text_sel: None,
@@ -490,8 +494,24 @@ impl PinState {
         let response = ui.interact(rect, Id::new(("pin", self.id)), Sense::click_and_drag());
         let pointer_hover = ctx.input(|i| i.pointer.hover_pos());
         let image_ready = self.preparing.is_none();
-        if image_ready && pointer_hover.is_some_and(|p| rect.contains(p)) {
-            self.ensure_ocr(&ctx);
+        let hovering = image_ready && pointer_hover.is_some_and(|p| rect.contains(p));
+        let busy = response.dragged_by(PointerButton::Primary)
+            || ctx.input(|i| {
+                i.events
+                    .iter()
+                    .any(|e| matches!(e, Event::MouseWheel { .. } | Event::Zoom(_)))
+            });
+        if hovering && !busy && matches!(self.ocr, PinOcr::Idle) {
+            let since = *self.hover_since.get_or_insert_with(Instant::now);
+            let elapsed = since.elapsed();
+            if elapsed >= OCR_HOVER_DELAY {
+                self.hover_since = None;
+                self.ensure_ocr(&ctx);
+            } else {
+                ctx.request_repaint_after(OCR_HOVER_DELAY - elapsed);
+            }
+        } else {
+            self.hover_since = None;
         }
         let scale = if self.image.width() > 0 {
             rect.width() / self.image.width() as f32
@@ -848,6 +868,7 @@ impl PinState {
     /// 图片变化或关闭时丢弃旧的 OCR 结果与选区。
     fn reset_ocr(&mut self) {
         self.ocr_gen = self.ocr_gen.wrapping_add(1);
+        self.hover_since = None;
         self.ocr = PinOcr::Idle;
         self.ocr_worker = None;
         self.text_sel = None;
@@ -1246,6 +1267,11 @@ mod tests {
         let mut harness = harness();
         state(&harness).ocr_recognizer = Some(fake_ocr);
         harness.hover_at(pos2(30.0, 25.0));
+        harness.step();
+        // 防抖期间不会立刻启动 OCR。
+        assert!(matches!(state(&harness).ocr, PinOcr::Idle));
+        assert!(state(&harness).hover_since.is_some());
+        state(&harness).hover_since = Some(Instant::now() - OCR_HOVER_DELAY);
         harness.step();
         let deadline = Instant::now() + Duration::from_secs(5);
         while !matches!(state(&harness).ocr, PinOcr::Ready(_)) {
