@@ -17,7 +17,9 @@ use super::pin::{Pin, PinAction};
 use super::snipper::{self, Outcome, Snipper};
 use super::HubApp;
 use crate::controller;
-use crate::platform::snip_host::{self, BackendKind, PinCreate, ScreenRect};
+use crate::platform::snip_host::{
+    self, BackendKind, PinCreate, ScreenRect, SnipMode, SnipOutcome, SnipRequest,
+};
 use crate::platform::{self, floating, panel as native_panel, pin_native, screen};
 use crate::shared::{AppEvent, PinRequest};
 use crate::snip::{self, Capture};
@@ -174,6 +176,7 @@ impl HubApp {
         self.pending_edit = None;
         #[cfg(windows)]
         {
+            platform::snip_native::shutdown();
             self.pending_snip_save = None;
         }
         for pin in &self.pins {
@@ -198,6 +201,7 @@ impl HubApp {
             || self.capturing.is_some()
             || self.closing_snip.is_some()
             || self.has_pending_snip_save()
+            || self.has_native_snip()
         {
             return;
         }
@@ -263,6 +267,27 @@ impl HubApp {
                     [capture.image.width(), capture.image.height()],
                     capture.display.scale,
                 );
+                #[cfg(windows)]
+                if snip_host::snip_backend() == BackendKind::Native {
+                    let mode = match edit {
+                        Some(edit) => SnipMode::EditPin {
+                            pin_id: edit.pin,
+                            image: edit.image,
+                            frame: edit.frame,
+                        },
+                        None => SnipMode::Capture,
+                    };
+                    let req = SnipRequest {
+                        capture,
+                        cursor,
+                        mode,
+                    };
+                    if platform::snip_native::start(req, self.shared.clone()) {
+                        return;
+                    }
+                    tracing::warn!("Windows 原生截屏遮罩启动失败，本次截屏取消");
+                    return;
+                }
                 self.snip = Some(match edit {
                     Some(edit) => {
                         let rect = edit.frame.to_egui_rect_in(&capture.display);
@@ -394,6 +419,59 @@ impl HubApp {
         }
     }
 
+    fn has_native_snip(&self) -> bool {
+        #[cfg(windows)]
+        {
+            platform::snip_native::is_active()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    /// 处理原生截屏遮罩推送回来的最终结果（原生遮罩已在销毁前完成焦点交接，保存无需跨帧等待）。
+    pub(super) fn finish_native_snip(&mut self) {
+        let Some((outcome, edit_pin)) = self.shared.take_snip_finished() else {
+            return;
+        };
+        let editing = edit_pin.map(|(id, _)| id);
+        let edited = edit_pin.and_then(|(id, has_marks)| has_marks.then_some(id));
+        match outcome {
+            SnipOutcome::Cancel => {}
+            SnipOutcome::Copy(image) => {
+                self.update_pin(edited, &image);
+                self.copy_image(&image);
+            }
+            SnipOutcome::Save(image) => {
+                self.update_pin(edited, &image);
+                self.save_image(&image, true);
+            }
+            SnipOutcome::Pin { image, .. } if editing.is_some() => {
+                self.update_pin(edited, &image);
+            }
+            SnipOutcome::Pin {
+                image,
+                frame,
+                scale,
+            } => {
+                let (zoom, fitted) = fit_long_pin_native(frame);
+                if snip_host::pin_backend() == BackendKind::Native {
+                    self.create_pin_native(image, fitted, frame.size(), zoom, scale);
+                } else {
+                    let logical = fitted.to_approx_logical(scale);
+                    let base = frame.to_approx_logical(scale).size();
+                    self.create_pin(image, base, zoom, logical.min);
+                }
+            }
+            SnipOutcome::Ocr(image) => self.open_ocr(Arc::new(image)),
+            SnipOutcome::CopyColor(hex) => {
+                let snapshot = devtools_clipboard::Snapshot::from_text(&hex);
+                self.pasteboard().write(&snapshot);
+            }
+        }
+    }
+
     /// 看门狗收起了卡住的遮罩（见 `snipper::watchdog`）：丢掉截屏状态，下次截屏照常开始。
     /// eframe 随后在运行界面时销毁没人维持的遮罩窗口。
     pub(super) fn check_snip_rescued(&mut self) {
@@ -471,6 +549,33 @@ impl HubApp {
         let Some((cursor, display)) = screen::cursor() else {
             return;
         };
+        if snip_host::pin_backend() == BackendKind::Native {
+            let [dx, dy, dw, dh] = display.frame;
+            // 原生全局坐标：Windows 为物理像素（1:1 图像像素），macOS 为点（除以 scale）。
+            let k = if cfg!(windows) {
+                1.0
+            } else {
+                f64::from(display.scale.max(0.25))
+            };
+            let base = [f64::from(image.width()) / k, f64::from(image.height()) / k];
+            let max_w = dw * f64::from(MAX_PIN_FRACTION);
+            let max_h = dh * f64::from(MAX_PIN_FRACTION);
+            let zoom = ((max_w / base[0].max(1.0))
+                .min(max_h / base[1].max(1.0))
+                .min(1.0)) as f32;
+            let w = (base[0] * f64::from(zoom)).round().max(16.0);
+            let h = (base[1] * f64::from(zoom)).round().max(16.0);
+            let x = (cursor[0] - w / 2.0).clamp(dx, (dx + dw - w).max(dx));
+            let y = (cursor[1] - h / 2.0).clamp(dy, (dy + dh - h).max(dy));
+            self.create_pin_native(
+                image,
+                ScreenRect::new(x, y, w, h),
+                base,
+                zoom,
+                display.scale,
+            );
+            return;
+        }
         // 1 个图像像素对应 1 个物理像素，即 100%。
         let base = Vec2::new(image.width() as f32, image.height() as f32) / display.scale;
         let area = display.logical;
@@ -484,39 +589,59 @@ impl HubApp {
         self.create_pin(image, base, fit, min);
     }
 
-    /// 创建贴图窗口（按 `DEVTOOLS_HUB_PIN_BACKEND` 选择原生或 `egui` 后端）。
-    fn create_pin(&mut self, image: RgbaImage, base: Vec2, zoom: f32, top_left: Pos2) {
+    /// 直接使用平台原生全局坐标创建原生贴图（避免跨屏混合 DPI 逻辑坐标换算偏差）。
+    fn create_pin_native(
+        &mut self,
+        image: RgbaImage,
+        frame: ScreenRect,
+        base_size: [f64; 2],
+        zoom: f32,
+        scale: f32,
+    ) {
         let id = self.next_pin_id;
         self.next_pin_id += 1;
-        let scale = screen::cursor().map_or(1.0, |(_, d)| d.scale);
-        let size = (base * zoom).round().max(Vec2::splat(16.0));
+        let max_side = self.ctx.input(|i| i.max_texture_side);
         tracing::info!(
-            "贴图 #{id}（{}）：{}×{} 像素，位置 {top_left:?}，大小 {base:?} × {zoom:.2}",
-            snip_host::pin_backend().label(),
+            "贴图 #{id}（native）：{}×{} 像素，frame={frame:?}，base={base_size:?} × {zoom:.2}",
+            image.width(),
+            image.height()
+        );
+        let spec = PinCreate {
+            id,
+            image,
+            frame,
+            base_size,
+            zoom,
+            scale,
+            max_texture_side: max_side,
+        };
+        if let Some(native) = pin_native::NativePin::new(spec, self.shared.clone()) {
+            self.pins.push(PinEntry::Native(native));
+        } else {
+            tracing::warn!("原生贴图创建失败，忽略本次请求");
+        }
+    }
+
+    /// 创建贴图窗口（按 `DEVTOOLS_HUB_PIN_BACKEND` 选择原生或 `egui` 后端）。
+    fn create_pin(&mut self, image: RgbaImage, base: Vec2, zoom: f32, top_left: Pos2) {
+        if snip_host::pin_backend() == BackendKind::Native {
+            let scale = screen::cursor().map_or(1.0, |(_, d)| d.scale);
+            let size = (base * zoom).round().max(Vec2::splat(16.0));
+            let logical = Rect::from_min_size(top_left, size);
+            let frame = ScreenRect::from_approx_logical(logical, scale);
+            let base_native =
+                ScreenRect::from_approx_logical(Rect::from_min_size(Pos2::ZERO, base), scale);
+            self.create_pin_native(image, frame, base_native.size(), zoom, scale);
+            return;
+        }
+        let id = self.next_pin_id;
+        self.next_pin_id += 1;
+        tracing::info!(
+            "贴图 #{id}（egui）：{}×{} 像素，位置 {top_left:?}，大小 {base:?} × {zoom:.2}",
             image.width(),
             image.height()
         );
         let max_side = self.ctx.input(|i| i.max_texture_side);
-        if snip_host::pin_backend() == BackendKind::Native {
-            let logical = Rect::from_min_size(top_left, size);
-            let frame = ScreenRect::from_approx_logical(logical, scale);
-            let base_native = ScreenRect::from_approx_logical(Rect::from_min_size(Pos2::ZERO, base), scale);
-            let spec = PinCreate {
-                id,
-                image,
-                frame,
-                base_size: base_native.size(),
-                zoom,
-                scale,
-                max_texture_side: max_side,
-            };
-            if let Some(native) = pin_native::NativePin::new(spec, self.shared.clone()) {
-                self.pins.push(PinEntry::Native(native));
-                return;
-            }
-            tracing::warn!("原生贴图创建失败，忽略本次请求");
-            return;
-        }
         self.pins.push(PinEntry::Egui(Pin::new_in_background(
             id, image, base, zoom, top_left, max_side,
         )));
@@ -724,6 +849,29 @@ fn fit_long_pin(rect: Rect) -> (f32, Pos2) {
             .clamp(area.top(), (area.bottom() - size.y).max(area.top())),
     );
     (zoom, top_left)
+}
+
+/// 原生全局坐标版本的长截图贴图适配：普通截屏 1:1 原位贴出，长截图超出屏幕时等比缩小并钳回屏内。
+fn fit_long_pin_native(frame: ScreenRect) -> (f32, ScreenRect) {
+    let Some((_, display)) = screen::cursor() else {
+        return (1.0, frame);
+    };
+    let [dx, dy, dw, dh] = display.frame;
+    let fits = frame.x >= dx
+        && frame.y >= dy
+        && frame.x + frame.width <= dx + dw
+        && frame.y + frame.height <= dy + dh;
+    if fits {
+        return (1.0, frame);
+    }
+    let zoom = ((dw * f64::from(MAX_PIN_FRACTION) / frame.width.max(1.0))
+        .min(dh * f64::from(MAX_PIN_FRACTION) / frame.height.max(1.0))
+        .min(1.0)) as f32;
+    let w = (frame.width * f64::from(zoom)).round().max(16.0);
+    let h = (frame.height * f64::from(zoom)).round().max(16.0);
+    let x = frame.x.clamp(dx, (dx + dw - w).max(dx));
+    let y = frame.y.clamp(dy, (dy + dh - h).max(dy));
+    (zoom, ScreenRect::new(x, y, w, h))
 }
 
 /// 第一次保存截图时对话框打开的目录：macOS 是桌面（与系统截屏一致），Windows 是“图片”文件夹。

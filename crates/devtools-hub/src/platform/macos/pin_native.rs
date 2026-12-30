@@ -633,6 +633,7 @@ impl NativePin {
             NSAutoresizingMaskOptions::ViewWidthSizable
                 | NSAutoresizingMaskOptions::ViewHeightSizable,
         );
+        set_border(&view, false);
         container.addSubview(&view);
         panel.setContentView(Some(&container));
         panel.orderFrontRegardless();
@@ -949,26 +950,24 @@ fn apply_image_to_layer(view: &NSView, cg_image: Option<*const c_void>, has_alph
     });
 }
 
-fn set_border(view: &NSView, visible: bool) {
+fn set_border(view: &NSView, active: bool) {
     with_disabled_ca_actions(|| {
         unsafe {
             let layer: Option<Retained<AnyObject>> = msg_send![view, layer];
             let Some(layer) = layer else {
                 return;
             };
-            if visible {
-                let accent = NSColor::colorWithSRGBRed_green_blue_alpha(
-                    ACCENT_RGBA.0,
-                    ACCENT_RGBA.1,
-                    ACCENT_RGBA.2,
-                    1.0,
-                );
-                let cg_color: *const c_void = msg_send![&*accent, CGColor];
-                let _: () = msg_send![&*layer, setBorderColor: cg_color];
-                let _: () = msg_send![&*layer, setBorderWidth: 1.0f64];
-            } else {
-                let _: () = msg_send![&*layer, setBorderWidth: 0.0f64];
-            }
+            // 始终保留 1px 边框：激活/悬停时为实色强调边，常态为细微半透明强调边，便于确认原位贴图已贴上。
+            let alpha = if active { 1.0 } else { 0.45 };
+            let accent = NSColor::colorWithSRGBRed_green_blue_alpha(
+                ACCENT_RGBA.0,
+                ACCENT_RGBA.1,
+                ACCENT_RGBA.2,
+                alpha,
+            );
+            let cg_color: *const c_void = msg_send![&*accent, CGColor];
+            let _: () = msg_send![&*layer, setBorderColor: cg_color];
+            let _: () = msg_send![&*layer, setBorderWidth: 1.0f64];
         }
     });
 }

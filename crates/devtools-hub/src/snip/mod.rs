@@ -13,6 +13,7 @@ pub mod annotation;
 pub mod ocr;
 pub mod redact;
 pub mod scroll;
+pub mod toolbar;
 
 use std::io::Cursor;
 

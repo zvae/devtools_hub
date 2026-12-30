@@ -528,9 +528,12 @@ impl PinState {
         self.sync_window(&ctx);
 
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(false);
-        if response.hovered() || focused {
-            painter.rect_stroke(rect, 0.0, Stroke::new(1.0, ACCENT), StrokeKind::Inside);
-        }
+        let border_color = if response.hovered() || focused {
+            ACCENT
+        } else {
+            ACCENT.gamma_multiply(0.45)
+        };
+        painter.rect_stroke(rect, 0.0, Stroke::new(1.0, border_color), StrokeKind::Inside);
         self.paint_tip(&painter, &ctx, rect);
     }
 

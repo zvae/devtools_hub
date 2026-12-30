@@ -49,6 +49,7 @@ use image::RgbaImage;
 
 use crate::platform::{self, floating};
 use crate::snip::annotation::{Blur, Mark, Marks, Mosaic, Style, Tool};
+pub use crate::snip::toolbar::Output;
 use crate::snip::{self, redact, Capture, Handle};
 #[cfg(test)]
 use crate::snip::ocr;
@@ -99,17 +100,6 @@ pub enum Outcome {
     CopyColor(String),
     /// 提取图片里的文字（由主界面在后台识别，结果显示在主窗口里）。
     Ocr(RgbaImage),
-}
-
-/// 输出方式（工具栏右侧的按钮与快捷键）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Output {
-    Cancel,
-    Pin,
-    Save,
-    Copy,
-    /// 提取文字。
-    Ocr,
 }
 
 /// 正在进行的拖动（像素坐标）。

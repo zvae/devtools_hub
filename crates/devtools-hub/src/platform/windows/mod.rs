@@ -23,6 +23,9 @@ mod resize;
 pub mod screen;
 mod scroll_mask;
 pub mod session;
+// 原生截屏遮罩（DirectComposition + Direct2D + DirectWrite），依赖 windows crate，仅在 Windows 编译。
+#[cfg(windows)]
+pub mod snip_native;
 // 这两个 Shell COM 模块依赖只在 Windows 上生成绑定的 windows crate。
 #[cfg(windows)]
 pub mod shell_menu;

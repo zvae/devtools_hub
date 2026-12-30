@@ -445,6 +445,7 @@ impl HubApp {
                 }
                 AppEvent::Snip => self.start_snip(),
                 AppEvent::SnipCaptured => self.finish_capture(),
+                AppEvent::SnipFinished => self.finish_native_snip(),
                 AppEvent::PinClipboard => self.pin_clipboard(),
                 AppEvent::ClosePins => self.close_pins(),
                 AppEvent::Pin(id, request) => self.pin_request(id, request),

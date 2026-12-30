@@ -63,6 +63,8 @@ pub enum AppEvent {
     Snip,
     /// 后台截屏完成（成功或失败），结果在界面持有的通道里。
     SnipCaptured,
+    /// 原生截屏遮罩会话结束，结果在 `Shared::take_snip_finished` 中。
+    SnipFinished,
     /// 把剪贴板里的图片贴到屏幕上。
     PinClipboard,
     /// 关闭所有贴图（菜单栏菜单）。
@@ -136,6 +138,7 @@ pub struct Shared {
     settings_size: Mutex<[f32; 2]>,
     update: Mutex<UpdateState>,
     events: Mutex<VecDeque<AppEvent>>,
+    snip_finished: Mutex<Option<(crate::platform::snip_host::SnipOutcome, Option<(u64, bool)>)>>,
     ctx: OnceLock<egui::Context>,
 }
 
@@ -162,6 +165,7 @@ impl Shared {
             settings_size: Mutex::new(settings.settings_window_size()),
             update: Mutex::new(UpdateState::default()),
             events: Mutex::new(VecDeque::new()),
+            snip_finished: Mutex::new(None),
             ctx: OnceLock::new(),
         })
     }
@@ -271,6 +275,27 @@ impl Shared {
     /// 取出所有待处理的事件（UI 线程每帧调用）。
     pub fn drain_events(&self) -> Vec<AppEvent> {
         self.events.lock().unwrap().drain(..).collect()
+    }
+
+    /// 推送原生截屏遮罩的最终结果，并唤醒 UI 线程处理。
+    /// `edit_pin` 为 `Some((pin_id, has_marks))` 表示本次为编辑贴图模式。
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn post_snip_finished(
+        &self,
+        outcome: crate::platform::snip_host::SnipOutcome,
+        edit_pin: Option<(u64, bool)>,
+    ) {
+        if let Ok(mut slot) = self.snip_finished.lock() {
+            *slot = Some((outcome, edit_pin));
+        }
+        self.post(AppEvent::SnipFinished);
+    }
+
+    /// 取出原生截屏遮罩回传的结果。
+    pub fn take_snip_finished(
+        &self,
+    ) -> Option<(crate::platform::snip_host::SnipOutcome, Option<(u64, bool)>)> {
+        self.snip_finished.lock().ok().and_then(|mut s| s.take())
     }
 
     /// 由本应用写剪贴板：写入期间监听线程暂停，写完登记最终的序号让它跳过。

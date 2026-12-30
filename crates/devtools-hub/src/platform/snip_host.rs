@@ -3,9 +3,9 @@
 //! 统一使用平台原生全局坐标（[`ScreenRect`]：macOS 为点、Windows 为物理像素），
 //! 不在跨边界接口中传递 `egui::Rect` 近似逻辑坐标；`egui` 后端适配器仅在内部做换算。
 //!
-//! 后端选择开关（灰度期默认 `egui`，验证稳定后可切换）：
-//! - `DEVTOOLS_HUB_PIN_BACKEND=egui|native`
-//! - `DEVTOOLS_HUB_SNIP_BACKEND=egui|native`
+//! 后端选择开关（默认 `native`，保留 `egui` 开关用于临时回退对比）：
+//! - `DEVTOOLS_HUB_PIN_BACKEND=native|egui`
+//! - `DEVTOOLS_HUB_SNIP_BACKEND=native|egui`
 //! - `DEVTOOLS_HUB_NATIVE_OVERLAY=1|true|native|0|false|egui`（作为上面两项的兜底默认值）
 
 use std::sync::Arc;
@@ -136,8 +136,8 @@ impl ScreenRect {
 /// 后端实现类型。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BackendKind {
-    #[default]
     Egui,
+    #[default]
     Native,
 }
 
@@ -158,22 +158,22 @@ impl BackendKind {
     }
 }
 
-/// 当前配置的贴图窗口后端。
+/// 当前配置的贴图窗口后端（macOS 与 Windows 默认均使用原生贴图）。
 pub fn pin_backend() -> BackendKind {
     std::env::var("DEVTOOLS_HUB_PIN_BACKEND")
         .ok()
         .and_then(|v| BackendKind::parse(&v))
         .or_else(unified_overlay_backend)
-        .unwrap_or(BackendKind::Egui)
+        .unwrap_or(BackendKind::Native)
 }
 
-/// 当前配置的截屏遮罩后端。
+/// 当前配置的截屏遮罩后端（默认 `native`；macOS 尚未实现原生遮罩时宿主会自动回退至 `egui`）。
 pub fn snip_backend() -> BackendKind {
     std::env::var("DEVTOOLS_HUB_SNIP_BACKEND")
         .ok()
         .and_then(|v| BackendKind::parse(&v))
         .or_else(unified_overlay_backend)
-        .unwrap_or(BackendKind::Egui)
+        .unwrap_or(BackendKind::Native)
 }
 
 fn unified_overlay_backend() -> Option<BackendKind> {

@@ -214,17 +214,40 @@ pub fn os_version() -> String {
         };
         let product = read_str("ProductName").unwrap_or_else(|| "Windows".into());
         let build = read_str("CurrentBuildNumber").unwrap_or_default();
-        let ubr = read_u32("UBR")
-            .map(|v| format!(".{v}"))
-            .unwrap_or_default();
-        let display = read_str("DisplayVersion")
-            .map(|v| format!(" {v}"))
-            .unwrap_or_default();
-        return format!("{product}{display} (build {build}{ubr})");
+        let ubr = read_u32("UBR");
+        let display = read_str("DisplayVersion");
+        return format_os_version(&product, display.as_deref(), &build, ubr);
     }
     #[cfg(not(windows))]
     {
         "Windows".to_string()
+    }
+}
+
+/// 格式化 Windows 系统版本：Windows 11 注册表 `ProductName` 仍为 `Windows 10 ...`，
+/// 当 `CurrentBuildNumber >= 22000` 时自动修正为 `Windows 11`。
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn format_os_version(
+    product: &str,
+    display: Option<&str>,
+    build: &str,
+    ubr: Option<u32>,
+) -> String {
+    let build_num = build.trim().parse::<u32>().unwrap_or(0);
+    let product = if build_num >= 22000 && product.contains("Windows 10") {
+        product.replacen("Windows 10", "Windows 11", 1)
+    } else {
+        product.to_owned()
+    };
+    let display = display
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| format!(" {s}"))
+        .unwrap_or_default();
+    let ubr = ubr.map(|v| format!(".{v}")).unwrap_or_default();
+    if build.trim().is_empty() {
+        format!("{product}{display}")
+    } else {
+        format!("{product}{display} (build {build}{ubr})")
     }
 }
 
@@ -353,4 +376,34 @@ unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
         floating: ex_style & WS_EX_TOPMOST != 0,
     });
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_windows_11_build_from_win10_product_name() {
+        assert_eq!(
+            format_os_version("Windows 10 Pro", Some("24H2"), "26100", Some(2605)),
+            "Windows 11 Pro 24H2 (build 26100.2605)"
+        );
+        assert_eq!(
+            format_os_version("Windows 10 Home", Some("22H2"), "19045", Some(5000)),
+            "Windows 10 Home 22H2 (build 19045.5000)"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn diagnostics_queries_return_valid_windows_info() {
+        let ver = os_version();
+        assert!(ver.contains("Windows"), "os_version={ver}");
+        let dpi = dpi_awareness();
+        assert!(!dpi.is_empty(), "dpi_awareness={dpi}");
+        let report = crate::diagnostics::format_report();
+        assert!(report.contains("DevTools Hub 诊断信息"));
+        assert!(report.contains("系统版本:"));
+        assert!(report.contains("DPI 感知:"));
+    }
 }
