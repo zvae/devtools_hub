@@ -348,17 +348,77 @@ pub fn set_min_size(_size: [f32; 2]) -> bool {
     false
 }
 
-/// 只调整已显示面板的大小，不重新定位、显示或抢焦点。
+/// 窗口贴近显示器工作区边缘时保留的间距（物理像素）。
+const WORK_MARGIN: i32 = 4;
+
+/// 只调整已显示面板的大小；若调整后超出当前显示器工作区（如从右下角托盘切到更宽/更高的设置页），
+/// 在同一次 `SetWindowPos` 中把窗口拉回可视区域内。
 pub fn set_size(size: [f32; 2]) -> bool {
     let hwnd = window();
     if hwnd.is_null() {
         return false;
     }
-    // SAFETY: `window` 返回已绑定的面板窗口，resize 只调用尺寸相关 Win32 API。
+    // SAFETY: `window` 返回已绑定的面板窗口，仅调用尺寸与位置相关的 Win32 API。
     unsafe {
-        resize(hwnd, size);
+        if is_waking() {
+            resize(hwnd, size);
+        } else {
+            resize_and_clamp(hwnd, size);
+        }
     }
     true
+}
+
+/// 调整客户区尺寸并确保外框留在所在显示器的工作区内（单次 `SetWindowPos`，避免闪一下出屏）。
+unsafe fn resize_and_clamp(hwnd: HWND, size: [f32; 2]) {
+    let dpi = GetDpiForWindow(hwnd);
+    let scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
+    let (width, height) = (
+        (size[0] * scale).round() as i32,
+        (size[1] * scale).round() as i32,
+    );
+    let (mut client, mut frame): (RECT, RECT) = (zeroed(), zeroed());
+    if GetClientRect(hwnd, &mut client) == 0 || GetWindowRect(hwnd, &mut frame) == 0 {
+        return;
+    }
+    let (client_width, client_height) = (client.right - client.left, client.bottom - client.top);
+    let extra_width = (frame.right - frame.left) - client_width;
+    let extra_height = (frame.bottom - frame.top) - client_height;
+    let outer_width = width + extra_width;
+    let outer_height = height + extra_height;
+    let size_changed = (client_width - width).abs() > 1 || (client_height - height).abs() > 1;
+    let (target_width, target_height) = if size_changed {
+        (outer_width, outer_height)
+    } else {
+        (frame.right - frame.left, frame.bottom - frame.top)
+    };
+    let center = POINT {
+        x: (frame.left + frame.right) / 2,
+        y: (frame.top + frame.bottom) / 2,
+    };
+    let work = work_area_at(center);
+    let (x, y) = clamp_origin(frame.left, frame.top, target_width, target_height, work);
+    let moved = x != frame.left || y != frame.top;
+    if !size_changed && !moved {
+        return;
+    }
+    let mut flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    if !moved {
+        flags |= SWP_NOMOVE;
+    }
+    if !size_changed {
+        flags |= SWP_NOSIZE;
+    }
+    SetWindowPos(hwnd, null_mut(), x, y, target_width, target_height, flags);
+}
+
+/// 把窗口左上角限制在工作区内（窗口比工作区还大时贴左上角，避免 `clamp` panic）。
+fn clamp_origin(left: i32, top: i32, width: i32, height: i32, work: RECT) -> (i32, i32) {
+    let min_x = work.left + WORK_MARGIN;
+    let min_y = work.top + WORK_MARGIN;
+    let max_x = (work.right - width - WORK_MARGIN).max(min_x);
+    let max_y = (work.bottom - height - WORK_MARGIN).max(min_y);
+    (left.clamp(min_x, max_x), top.clamp(min_y, max_y))
 }
 
 /// 按锚点摆放窗口，并限制在所在显示器的工作区内（不挡任务栏）。
@@ -418,9 +478,7 @@ unsafe fn position(hwnd: HWND, anchor: Anchor) {
             (center.x - width / 2, y, work)
         }
     };
-    // 窗口比工作区还大时（换到更小的显示器）下限可能超过上限，`clamp` 会 panic：下限不超过上限。
-    let x = x.clamp(work.left + 4, (work.right - width - 4).max(work.left + 4));
-    let y = y.clamp(work.top + 4, (work.bottom - height - 4).max(work.top + 4));
+    let (x, y) = clamp_origin(x, y, width, height, work);
     SetWindowPos(
         hwnd,
         null_mut(),
