@@ -510,12 +510,46 @@ pub fn set_min_size(size: [f32; 2]) -> bool {
     .is_some()
 }
 
-/// 只调整已显示面板的大小，不重新定位、显示或抢焦点。
+/// 只调整已显示面板的大小；若调整后超出当前屏幕可见区域，在同一次 `setFrame` 中拉回可视范围内。
 pub fn set_size(size: [f32; 2]) -> bool {
-    with_panel(|_, window| {
-        resize(window, size);
+    with_panel(|mtm, window| {
+        if WAKING.load(Ordering::Relaxed) {
+            resize(window, size);
+        } else {
+            resize_and_clamp(mtm, window, size);
+        }
     })
     .is_some()
+}
+
+/// 原子调整内容区尺寸并确保窗口不超出所在屏幕可见区域（保持左上角，仅在溢出时回拉）。
+fn resize_and_clamp(mtm: MainThreadMarker, window: &NSWindow, size: [f32; 2]) {
+    let frame = window.frame();
+    let min = window.contentMinSize();
+    let width = f64::from(size[0]).max(min.width);
+    let height = f64::from(size[1]).max(min.height);
+    let new_size = window
+        .frameRectForContentRect(NSRect::new(NSPoint::ZERO, NSSize::new(width, height)))
+        .size;
+    let top = frame.origin.y + frame.size.height;
+    let screens: Vec<NSRect> = NSScreen::screens(mtm)
+        .iter()
+        .map(|s| s.visibleFrame())
+        .collect();
+    let origin = if let Some(vf) = frame_screen(&screens, frame) {
+        clamped_top_left(frame.origin.x, top, new_size.width, new_size.height, vf)
+    } else {
+        NSPoint::new(frame.origin.x, top)
+    };
+    let next = NSRect::new(NSPoint::new(origin.x, origin.y - new_size.height), new_size);
+    if (next.origin.x - frame.origin.x).abs() < 0.5
+        && (next.origin.y - frame.origin.y).abs() < 0.5
+        && (next.size.width - frame.size.width).abs() < 0.5
+        && (next.size.height - frame.size.height).abs() < 0.5
+    {
+        return;
+    }
+    window.setFrame_display(next, true);
 }
 
 /// 隐藏面板；`restore_focus` 为 true 时确保弹出面板之前的前台应用拿回键盘焦点。
@@ -613,15 +647,31 @@ fn mouse_frame(frames: &[NSRect], mouse: NSPoint) -> Option<NSRect> {
         .or_else(|| frames.first().copied())
 }
 
+/// 找到窗口所在的屏幕：优先包含窗口中心的屏幕，其次与窗口相交的屏幕，最后退回第一块。
+fn frame_screen(frames: &[NSRect], frame: NSRect) -> Option<NSRect> {
+    let center = NSPoint::new(
+        frame.origin.x + frame.size.width / 2.0,
+        frame.origin.y + frame.size.height / 2.0,
+    );
+    frames
+        .iter()
+        .copied()
+        .find(|vf| contains(*vf, center))
+        .or_else(|| frames.iter().copied().find(|vf| intersects(*vf, frame)))
+        .or_else(|| frames.first().copied())
+}
+
+/// 把窗口左上角 `(x, top)` 限制在 `vf` 内（窗口比 `vf` 还大时贴左上角）。
+fn clamped_top_left(x: f64, top: f64, width: f64, height: f64, vf: NSRect) -> NSPoint {
+    let x = x.clamp(vf.origin.x, (vf.origin.x + vf.size.width - width).max(vf.origin.x));
+    let min_top = (vf.origin.y + height).min(vf.origin.y + vf.size.height);
+    let top = top.clamp(min_top, vf.origin.y + vf.size.height);
+    NSPoint::new(x, top)
+}
+
 /// 把窗口左上角放到 `(x, top)`，并限制在 `vf` 内。
 fn place_inside(window: &NSWindow, frame: NSRect, vf: NSRect, x: f64, top: f64) {
-    let x = x.clamp(
-        vf.origin.x,
-        (vf.origin.x + vf.size.width - frame.size.width).max(vf.origin.x),
-    );
-    let min_top = (vf.origin.y + frame.size.height).min(vf.origin.y + vf.size.height);
-    let top = top.clamp(min_top, vf.origin.y + vf.size.height);
-    window.setFrameTopLeftPoint(NSPoint::new(x, top));
+    window.setFrameTopLeftPoint(clamped_top_left(x, top, frame.size.width, frame.size.height, vf));
 }
 
 /// 贴在菜单栏图标正下方，左边缘与图标大致对齐（与 PasteNow 一致）。
@@ -817,5 +867,29 @@ mod drag_tests {
         assert!(update_drag());
         assert!(!update_drag());
         assert!(DRAG_OFFSET.with(|offset| offset.borrow().is_none()));
+    }
+
+    #[test]
+    fn resizing_near_edges_clamps_panel_inside_visible_frame() {
+        let vf = NSRect::new(NSPoint::new(0.0, 40.0), NSSize::new(1440.0, 860.0));
+        // 屏幕内切换尺寸：保持原左上角不动。
+        assert_eq!(
+            clamped_top_left(200.0, 700.0, 820.0, 640.0, vf),
+            NSPoint::new(200.0, 700.0)
+        );
+        // 右下角切到更大的设置页：向右和向下都拉回可视区域。
+        assert_eq!(
+            clamped_top_left(1050.0, 600.0, 820.0, 640.0, vf),
+            NSPoint::new(620.0, 680.0)
+        );
+        // 窗口比屏幕还大：贴左上角，不 panic。
+        assert_eq!(
+            clamped_top_left(100.0, 500.0, 2000.0, 1200.0, vf),
+            NSPoint::new(0.0, 900.0)
+        );
+        // 多屏时优先选择包含窗口中心的屏幕。
+        let second = NSRect::new(NSPoint::new(1440.0, 0.0), NSSize::new(1920.0, 1080.0));
+        let on_second = NSRect::new(NSPoint::new(1500.0, 100.0), NSSize::new(400.0, 500.0));
+        assert_eq!(frame_screen(&[vf, second], on_second), Some(second));
     }
 }
