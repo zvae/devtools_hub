@@ -240,24 +240,31 @@ fn main() -> anyhow::Result<()> {
         ..Default::default()
     };
     #[cfg(windows)]
-    let options = {
+    let (options, auto_selected_gl) = {
         let mut options = options;
-        // Windows 默认走原生 DXGI 合成路径。旧版 AMD Vulkan 驱动在整屏截图视口出现/隐藏时
-        // 可能闪黑，窗口已经隐藏后仍可能残留画面；首帧 GPU 完成通知不能解决驱动的呈现问题。
-        // 保留 WGPU_BACKEND 覆盖，方便排查特定驱动，而不修改系统或用户环境变量。
+        let (backends, auto_selected_gl) = select_windows_backends();
+        // Windows 原生截屏遮罩与贴图已默认启用，不再依赖整屏 egui 截图视口，优先走 GL 后端：
+        // AMD 核显实测启动待机工作集从 DX12 的约 364 MB（Vulkan 约 326 MB）降到约 125 MB，
+        // 着色器编译也明显更快；探测不到可用硬件 OpenGL 时自动回退到 DX12。
+        // 保留 WGPU_BACKEND 覆盖（如 dx12 / vulkan），方便排查特定驱动问题。
         if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
         {
-            setup.instance_descriptor.backends =
-                wgpu::Backends::from_env().unwrap_or(wgpu::Backends::DX12);
+            setup.instance_descriptor.backends = backends;
         }
-        options
+        (options, auto_selected_gl)
     };
 
+    #[cfg(windows)]
+    let app_entered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    #[cfg(windows)]
+    let app_entered_flag = app_entered.clone();
     let app_shared = shared.clone();
     let result = eframe::run_native(
         "DevTools Hub",
         options,
         Box::new(move |cc| {
+            #[cfg(windows)]
+            app_entered_flag.store(true, std::sync::atomic::Ordering::Relaxed);
             let app = ui::HubApp::new(cc, app_shared, data_dir, settings, &args)?;
             Ok(Box::new(app))
         }),
@@ -280,6 +287,18 @@ fn main() -> anyhow::Result<()> {
     // 先释放单实例锁，再（如果需要）拉起新版本，否则新进程会以为已有实例在运行。
     drop(lock_file);
     shared.shutdown.mark_exited();
+    #[cfg(windows)]
+    if auto_selected_gl
+        && !app_entered.load(std::sync::atomic::Ordering::Relaxed)
+        && std::env::var_os(GPU_FALLBACK_ENV).is_none()
+    {
+        if let Err(err) = &result {
+            tracing::warn!("GL 后端启动失败（{err}），自动以 DX12 重启");
+            if let Ok(()) = relaunch_with_dx12() {
+                return Ok(());
+            }
+        }
+    }
     // 托盘退出、更新重启都先正常结束事件循环（搜索模块已在 `on_exit` 里有界停止），
     // 更新重启在这里重新拉起新版本（§4.6）。
     if !shared.shutdown.system_session() {
@@ -315,4 +334,154 @@ fn event_loop_hook() -> Option<eframe::EventLoopBuilderHook> {
 #[cfg(windows)]
 fn event_loop_hook() -> Option<eframe::EventLoopBuilderHook> {
     None
+}
+
+/// 内部环境变量：标记已自动回退过一次 DX12，防止异常环境中反复重启。
+#[cfg(windows)]
+const GPU_FALLBACK_ENV: &str = "DEVTOOLS_HUB_GPU_FALLBACK";
+
+/// Windows 后端选择：显式 `WGPU_BACKEND` 优先；否则只探测 GL，避免把 DX12 驱动加载进内存。
+/// 探测不到可用硬件 OpenGL 时直接回退到 DX12；返回第二个值表示是否自动选择了 GL。
+#[cfg(windows)]
+fn select_windows_backends() -> (wgpu::Backends, bool) {
+    if let Some(backends) = wgpu::Backends::from_env() {
+        tracing::info!("使用环境变量 WGPU_BACKEND 指定的渲染后端：{backends:?}");
+        return (backends, false);
+    }
+    if probe_gl_backend() {
+        (wgpu::Backends::GL, true)
+    } else {
+        tracing::warn!("未检测到可用的硬件 OpenGL 驱动，自动回退到 DX12");
+        (wgpu::Backends::DX12, false)
+    }
+}
+
+/// 判断 GL 适配器是否可用：排除 CPU 软渲染与 Windows 自带的 GDI Generic（OpenGL 1.1）。
+/// 注意 AMD 核显在 GL 下上报为 `DeviceType::Other`，因此不能只接受 Integrated/DiscreteGpu。
+#[cfg(windows)]
+fn is_usable_gl_adapter(info: &wgpu::AdapterInfo) -> bool {
+    info.backend == wgpu::Backend::Gl
+        && info.device_type != wgpu::DeviceType::Cpu
+        && !info.name.to_ascii_lowercase().contains("gdi generic")
+}
+
+/// 仅用 `Backends::GL` 探测是否存在可用 OpenGL 适配器（不触碰 DX12 / Vulkan 驱动）。
+#[cfg(windows)]
+fn probe_gl_backend() -> bool {
+    let result = std::panic::catch_unwind(|| {
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
+
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::GL,
+            flags: wgpu::InstanceFlags::empty(),
+            memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+            backend_options: wgpu::BackendOptions::from_env_or_default(),
+            display: None,
+        });
+        let future = std::pin::pin!(instance.enumerate_adapters(wgpu::Backends::GL));
+        let mut cx = Context::from_waker(Waker::noop());
+        let adapters = match future.poll(&mut cx) {
+            Poll::Ready(adapters) => adapters,
+            Poll::Pending => Vec::new(),
+        };
+        if let Some(adapter) = adapters
+            .iter()
+            .find(|adapter| is_usable_gl_adapter(&adapter.get_info()))
+        {
+            let info = adapter.get_info();
+            tracing::info!(
+                "检测到可用 OpenGL 适配器：{}（{}）",
+                info.name,
+                info.driver_info
+            );
+            true
+        } else {
+            let names: Vec<String> = adapters
+                .iter()
+                .map(|adapter| {
+                    let info = adapter.get_info();
+                    format!("{} ({:?})", info.name, info.device_type)
+                })
+                .collect();
+            tracing::info!("OpenGL 探测未找到可用硬件适配器：{names:?}");
+            false
+        }
+    });
+    match result {
+        Ok(ok) => ok,
+        Err(_) => {
+            tracing::warn!("探测 OpenGL 时发生异常，按不可用处理");
+            false
+        }
+    }
+}
+
+/// GL 通过了适配器探测但仍在建窗口/设备阶段失败时，带 `WGPU_BACKEND=dx12` 自动重启一次。
+#[cfg(windows)]
+fn relaunch_with_dx12() -> anyhow::Result<()> {
+    let exe = std::env::current_exe()?;
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    std::process::Command::new(exe)
+        .args(args)
+        .env("WGPU_BACKEND", "dx12")
+        .env(GPU_FALLBACK_ENV, "1")
+        .spawn()
+        .inspect_err(|err| tracing::error!("自动以 DX12 重启失败：{err}"))?;
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod windows_backend_tests {
+    use super::is_usable_gl_adapter;
+
+    fn adapter_info(name: &str, device_type: wgpu::DeviceType, backend: wgpu::Backend) -> wgpu::AdapterInfo {
+        wgpu::AdapterInfo {
+            name: name.into(),
+            vendor: 0,
+            device: 0,
+            device_type,
+            driver: String::new(),
+            driver_info: String::new(),
+            backend,
+            device_pci_bus_id: String::new(),
+            subgroup_min_size: 0,
+            subgroup_max_size: 0,
+            transient_saves_memory: None,
+            limit_bucket: None,
+        }
+    }
+
+    #[test]
+    fn accepts_hardware_gl_including_other_device_type() {
+        assert!(is_usable_gl_adapter(&adapter_info(
+            "AMD Radeon(TM) Graphics",
+            wgpu::DeviceType::Other,
+            wgpu::Backend::Gl,
+        )));
+        assert!(is_usable_gl_adapter(&adapter_info(
+            "NVIDIA GeForce RTX",
+            wgpu::DeviceType::DiscreteGpu,
+            wgpu::Backend::Gl,
+        )));
+    }
+
+    #[test]
+    fn rejects_gdi_generic_cpu_and_non_gl() {
+        assert!(!is_usable_gl_adapter(&adapter_info(
+            "GDI Generic",
+            wgpu::DeviceType::Other,
+            wgpu::Backend::Gl,
+        )));
+        assert!(!is_usable_gl_adapter(&adapter_info(
+            "llvmpipe",
+            wgpu::DeviceType::Cpu,
+            wgpu::Backend::Gl,
+        )));
+        assert!(!is_usable_gl_adapter(&adapter_info(
+            "AMD Radeon(TM) Graphics",
+            wgpu::DeviceType::IntegratedGpu,
+            wgpu::Backend::Dx12,
+        )));
+    }
 }
