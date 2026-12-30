@@ -1,14 +1,22 @@
 //! 在截屏遮罩上绘制标注（像素坐标、线宽换算成点），以及正在输入的文字。
 
+use std::collections::HashMap;
+
 use egui::{
-    Color32, FontId, Frame, Id, Margin, Order, Painter, Pos2, Rect, Shape, Stroke, StrokeKind,
+    Align2, Color32, FontId, Frame, Id, Margin, Order, Painter, Pos2, Rect, Shape, Stroke,
+    StrokeKind, TextureHandle, TextureOptions,
 };
 
 use super::View;
 use crate::snip::annotation::{arrow_head, Mark};
 
 /// 画一个标注。
-pub(super) fn paint(painter: &Painter, view: &View, mark: &Mark) {
+pub(super) fn paint(
+    painter: &Painter,
+    view: &View,
+    mark: &Mark,
+    blur_textures: &mut HashMap<u64, TextureHandle>,
+) {
     let point = |p: Pos2| view.to_point(p);
     let length = |px: f32| px / view.scale;
     match mark {
@@ -73,6 +81,46 @@ pub(super) fn paint(painter: &Painter, view: &View, mark: &Mark) {
                 painter.rect_filled(view.to_points(*cell).expand(overlap), 0.0, *color);
             }
         }
+        Mark::Blur(blur) => {
+            let texture = blur_textures.entry(blur.id).or_insert_with(|| {
+                let size = [blur.image.width() as usize, blur.image.height() as usize];
+                let color_image = egui::ColorImage::from_rgba_unmultiplied(size, &blur.image);
+                painter.ctx().load_texture(
+                    format!("snip-blur-{}", blur.id),
+                    color_image,
+                    TextureOptions::LINEAR,
+                )
+            });
+            painter.image(
+                texture.id(),
+                view.to_points(blur.rect),
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        Mark::Number {
+            center,
+            number,
+            color,
+            radius,
+        } => {
+            let c = point(*center);
+            let r = length(*radius);
+            painter.circle_filled(c, r, *color);
+            painter.circle_stroke(c, r, Stroke::new(1.2, Color32::WHITE));
+            let text_color = if color.r() as u32 + color.g() as u32 + color.b() as u32 > 600 {
+                Color32::from_rgb(30, 30, 34)
+            } else {
+                Color32::WHITE
+            };
+            painter.text(
+                c,
+                Align2::CENTER_CENTER,
+                number.to_string(),
+                FontId::proportional((r * 1.15).max(10.0)),
+                text_color,
+            );
+        }
         Mark::Text {
             pos,
             text,
@@ -90,6 +138,37 @@ pub(super) fn paint(painter: &Painter, view: &View, mark: &Mark) {
             );
             painter.galley(point(*pos), galley, *color);
         }
+    }
+}
+
+/// 在选中的标注周围画一圈虚线强调框与提示角点。
+pub(super) fn paint_selection(painter: &Painter, view: &View, mark: &Mark, accent: Color32) {
+    let bounds = mark.bounds();
+    if !bounds.is_positive() {
+        return;
+    }
+    let rect = view.to_points(bounds).expand(4.0);
+    let stroke = Stroke::new(1.2, accent);
+    painter.add(Shape::dashed_line(
+        &[
+            rect.left_top(),
+            rect.right_top(),
+            rect.right_bottom(),
+            rect.left_bottom(),
+            rect.left_top(),
+        ],
+        stroke,
+        4.0,
+        3.0,
+    ));
+    for corner in [
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+    ] {
+        painter.circle_filled(corner, 2.5, Color32::WHITE);
+        painter.circle_stroke(corner, 2.5, stroke);
     }
 }
 

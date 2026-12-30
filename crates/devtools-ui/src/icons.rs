@@ -49,6 +49,10 @@ pub enum Icon {
     Arrow,
     Marker,
     Mosaic,
+    Blur,
+    Number,
+    /// 一键自动打码敏感信息。
+    Redact,
     Text,
     Eraser,
     Undo,
@@ -436,6 +440,36 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 stroke,
                 egui::StrokeKind::Middle,
             );
+        }
+        Icon::Blur => {
+            // 同心柔和圆环（水滴 / 模糊视觉意象）。
+            painter.circle_filled(g.p(8.0, 8.0), g.r(2.0), color);
+            painter.circle_stroke(g.p(8.0, 8.0), g.r(4.1), stroke);
+            painter.circle_stroke(
+                g.p(8.0, 8.0),
+                g.r(6.2),
+                Stroke::new(g.r(0.9).max(0.8), color.gamma_multiply(0.55)),
+            );
+        }
+        Icon::Number => {
+            // 圆圈里的数字 “1”。
+            painter.circle_stroke(g.p(8.0, 8.0), g.r(6.0), stroke);
+            line(&[(6.5, 6.2), (8.2, 4.9), (8.2, 11.2)]);
+            line(&[(6.4, 11.2), (10.0, 11.2)]);
+        }
+        Icon::Redact => {
+            // 盾牌轮廓 + 中间一道横线（自动遮盖敏感信息）。
+            let shield = [
+                (8.0, 2.2),
+                (13.0, 4.0),
+                (12.6, 8.6),
+                (8.0, 13.8),
+                (3.4, 8.6),
+                (3.0, 4.0),
+            ];
+            closed(&shield, false);
+            line(&[(5.4, 8.0), (10.6, 8.0)]);
+            line(&[(6.2, 5.6), (9.8, 5.6)]);
         }
         Icon::Text => {
             line(&[(3.4, 5.0), (3.4, 3.2), (12.6, 3.2), (12.6, 5.0)]);

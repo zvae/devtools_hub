@@ -33,8 +33,12 @@ mod watchdog;
 
 pub use watchdog::take_rescued;
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use egui::{
     pos2, vec2, Color32, ColorImage, CursorIcon, Event, FontId, Galley, Id, Key, LayerId,
@@ -43,9 +47,11 @@ use egui::{
 };
 use image::RgbaImage;
 
-use crate::platform::floating;
-use crate::snip::annotation::{Mark, Marks, Mosaic, Style, Tool};
-use crate::snip::{self, Capture, Handle};
+use crate::platform::{self, floating};
+use crate::snip::annotation::{Blur, Mark, Marks, Mosaic, Style, Tool};
+use crate::snip::{self, redact, Capture, Handle};
+#[cfg(test)]
+use crate::snip::ocr;
 use marks::TextDraft;
 use reveal::Reveal;
 use scroll::{FrameFactory, ScrollCapture};
@@ -119,11 +125,26 @@ enum Drag {
         start: Pos2,
         rect: Rect,
     },
+    /// 拖动已有选中的标注。
+    MoveMark {
+        index: usize,
+        last: Pos2,
+        checkpointed: bool,
+    },
     /// 画标注（`draft`）。
     Draw { start: Pos2 },
     /// 用橡皮擦擦标注。
     Erase,
 }
+
+/// 后台自动打码任务。
+struct RedactJob {
+    token: u64,
+    receiver: Receiver<anyhow::Result<(Arc<RgbaImage>, Vec2, Vec<Rect>)>>,
+}
+
+/// 提示气泡显示时长。
+const TIP_DURATION: Duration = Duration::from_millis(1600);
 
 /// 正在导出带标注的图片：等截下的画面送回来。
 struct Export {
@@ -173,6 +194,16 @@ pub struct SnipSession {
     tool: Option<Tool>,
     style: Style,
     marks: Marks,
+    blur_textures: HashMap<u64, TextureHandle>,
+    /// 当前选中的标注下标（无工具模式下单击选中，拖动移动，Delete 删除）。
+    selected_mark: Option<usize>,
+    /// 后台自动打码任务与版本序号。
+    redact: Option<RedactJob>,
+    redact_gen: u64,
+    #[cfg(test)]
+    ocr_recognizer: Option<fn(&RgbaImage) -> anyhow::Result<Vec<ocr::Line>>>,
+    /// 短暂提示文字（如“已自动打码 3 处”）。
+    tip: Option<(String, Instant)>,
     /// 正在画的标注。
     draft: Option<Mark>,
     /// 正在输入的文字。
@@ -361,6 +392,13 @@ impl SnipSession {
             tool: None,
             style: Style::default(),
             marks: Marks::default(),
+            blur_textures: HashMap::new(),
+            selected_mark: None,
+            redact: None,
+            redact_gen: 0,
+            #[cfg(test)]
+            ocr_recognizer: None,
+            tip: None,
             draft: None,
             text: None,
             export: None,
@@ -460,10 +498,17 @@ impl SnipSession {
         } else {
             Mode::Snip
         };
+        self.poll_redact(&ctx, &view);
         let bars = match (self.selection, self.drag) {
-            (Some(selection), None | Some(Drag::Draw { .. }) | Some(Drag::Erase)) => Some(
-                toolbar::layout(view.to_points(selection), screen, self.tool, mode),
-            ),
+            (
+                Some(selection),
+                None | Some(Drag::Draw { .. }) | Some(Drag::Erase) | Some(Drag::MoveMark { .. }),
+            ) => Some(toolbar::layout(
+                view.to_points(selection),
+                screen,
+                self.tool,
+                mode,
+            )),
             _ => None,
         };
         let latest = ui.input(|i| i.pointer.latest_pos());
@@ -523,12 +568,14 @@ impl SnipSession {
                 can_redo: self.marks.can_redo(),
                 mode,
                 can_scroll: self.can_scroll(),
+                redacting: self.redact.is_some(),
             };
             if let Some(action) = toolbar::show(ui, &painter, &bars, &state) {
                 if let Some(result) = self.apply_bar(&ctx, &view, action) {
                     outcome = result;
                 }
             }
+            self.paint_tip(&painter, &ctx, bars.main);
         }
 
         self.update_cursor(&ctx, &view, pointer, over_bar, over_text);
@@ -549,11 +596,12 @@ impl SnipSession {
         match self.drag {
             Some(Drag::Create { .. }) => true,
             Some(Drag::Adjust { handle, .. }) => handle != Handle::Move,
-            Some(Drag::Draw { .. } | Drag::Erase) => false,
+            Some(Drag::Draw { .. } | Drag::Erase | Drag::MoveMark { .. }) => false,
             _ => match self.selection {
                 None => true,
                 Some(selection) => {
                     self.tool.is_none()
+                        && self.selected_mark.is_none()
                         && self.text.is_none()
                         && !over_bar
                         && selection.contains(pointer)
@@ -595,7 +643,15 @@ impl SnipSession {
             // 标注只画在选区里（与 Snipaste 默认的“不在选区外绘制”一致）。
             let clipped = painter.with_clip_rect(view.to_points(selection).intersect(view.screen));
             for mark in self.marks.items().iter().chain(&self.draft) {
-                marks::paint(&clipped, view, mark);
+                marks::paint(&clipped, view, mark, &mut self.blur_textures);
+            }
+            if self.export.is_none() && !self.finished {
+                if let Some(selected) = self
+                    .selected_mark
+                    .and_then(|idx| self.marks.items().get(idx))
+                {
+                    marks::paint_selection(&clipped, view, selected, ACCENT);
+                }
             }
         }
     }
@@ -698,48 +754,63 @@ impl SnipSession {
         pick_color: bool,
     ) -> Outcome {
         let bounds = self.capture.bounds();
-        let (escape, enter, copy, color, pin, save, ocr, redo, undo, arrows) = ui.input_mut(|i| {
-            let copy_event = i.events.iter().any(|event| matches!(event, Event::Copy));
-            let arrows = [
-                (Key::ArrowLeft, vec2(-1.0, 0.0)),
-                (Key::ArrowRight, vec2(1.0, 0.0)),
-                (Key::ArrowUp, vec2(0.0, -1.0)),
-                (Key::ArrowDown, vec2(0.0, 1.0)),
-            ]
-            .into_iter()
-            .filter_map(|(key, delta)| {
-                if i.consume_key(Modifiers::SHIFT, key) {
-                    Some((delta, true))
-                } else if i.consume_key(Modifiers::NONE, key) {
-                    Some((delta, false))
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>();
-            let redo = i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
-                || i.consume_key(Modifiers::COMMAND, Key::Y);
-            (
-                i.consume_key(Modifiers::NONE, Key::Escape),
-                i.consume_key(Modifiers::NONE, Key::Enter),
-                copy_event || i.consume_key(Modifiers::COMMAND, Key::C),
-                i.consume_key(Modifiers::NONE, Key::C),
-                i.consume_key(Modifiers::COMMAND, Key::T),
-                i.consume_key(Modifiers::COMMAND, Key::S),
-                i.consume_key(Modifiers::COMMAND, Key::E),
-                redo,
-                i.consume_key(Modifiers::COMMAND, Key::Z),
-                arrows,
-            )
-        });
+        let (escape, enter, delete, copy, color, pin, save, ocr, redo, undo, arrows) =
+            ui.input_mut(|i| {
+                let copy_event = i.events.iter().any(|event| matches!(event, Event::Copy));
+                let arrows = [
+                    (Key::ArrowLeft, vec2(-1.0, 0.0)),
+                    (Key::ArrowRight, vec2(1.0, 0.0)),
+                    (Key::ArrowUp, vec2(0.0, -1.0)),
+                    (Key::ArrowDown, vec2(0.0, 1.0)),
+                ]
+                .into_iter()
+                .filter_map(|(key, delta)| {
+                    if i.consume_key(Modifiers::SHIFT, key) {
+                        Some((delta, true))
+                    } else if i.consume_key(Modifiers::NONE, key) {
+                        Some((delta, false))
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>();
+                let redo = i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+                    || i.consume_key(Modifiers::COMMAND, Key::Y);
+                let delete = i.consume_key(Modifiers::NONE, Key::Delete)
+                    || i.consume_key(Modifiers::NONE, Key::Backspace);
+                (
+                    i.consume_key(Modifiers::NONE, Key::Escape),
+                    i.consume_key(Modifiers::NONE, Key::Enter),
+                    delete,
+                    copy_event || i.consume_key(Modifiers::COMMAND, Key::C),
+                    i.consume_key(Modifiers::NONE, Key::C),
+                    i.consume_key(Modifiers::COMMAND, Key::T),
+                    i.consume_key(Modifiers::COMMAND, Key::S),
+                    i.consume_key(Modifiers::COMMAND, Key::E),
+                    redo,
+                    i.consume_key(Modifiers::COMMAND, Key::Z),
+                    arrows,
+                )
+            });
+        if delete {
+            if let Some(index) = self.selected_mark.take() {
+                self.marks.remove(index);
+                return Outcome::Continue;
+            }
+        }
         if escape {
+            if self.selected_mark.take().is_some() {
+                return Outcome::Continue;
+            }
             return Outcome::Cancel;
         }
         if undo {
             self.marks.undo();
+            self.selected_mark = None;
         }
         if redo {
             self.marks.redo();
+            self.selected_mark = None;
         }
         if let Some(selection) = self.selection.filter(|_| self.editing.is_none()) {
             for (delta, resize) in arrows {
@@ -843,18 +914,21 @@ impl SnipSession {
             )
         });
         if secondary {
-            // 右键逐级后退：结束输入文字 → 取消工具 → 取消选区（连同标注）→ 退出截屏。
+            // 右键逐级后退：结束输入文字 → 取消工具 → 取消选中标注 → 取消选区（连同标注）→ 退出截屏。
             if self.text.is_some() {
                 self.commit_text(ctx, view);
             } else if self.tool.is_some() {
                 self.tool = None;
                 self.draft = None;
                 self.drag = None;
+            } else if self.selected_mark.take().is_some() {
+                self.drag = None;
             } else if self.selection.is_some() && self.editing.is_none() {
                 self.selection = None;
                 self.drag = None;
                 self.draft = None;
                 self.marks = Marks::default();
+                self.cancel_redact();
             } else {
                 return Outcome::Cancel;
             }
@@ -885,14 +959,32 @@ impl SnipSession {
                             rect: selection,
                         }),
                         (Some(tool), _) if selection.contains(pointer) => {
+                            self.selected_mark = None;
                             self.begin_mark(tool, pointer, view)
                         }
-                        (None, Some(Handle::Move)) => Some(Drag::Adjust {
-                            handle: Handle::Move,
-                            start: pointer,
-                            rect: selection,
-                        }),
-                        _ => None,
+                        (None, _) if selection.contains(pointer) => {
+                            if let Some(index) =
+                                self.marks.hit_index(pointer, 4.0 * view.scale)
+                            {
+                                self.selected_mark = Some(index);
+                                Some(Drag::MoveMark {
+                                    index,
+                                    last: pointer,
+                                    checkpointed: false,
+                                })
+                            } else {
+                                self.selected_mark = None;
+                                (hit == Some(Handle::Move)).then_some(Drag::Adjust {
+                                    handle: Handle::Move,
+                                    start: pointer,
+                                    rect: selection,
+                                })
+                            }
+                        }
+                        _ => {
+                            self.selected_mark = None;
+                            None
+                        }
                     }
                 }
                 None => Some(Drag::Pending { start: pointer }),
@@ -916,7 +1008,27 @@ impl SnipSession {
                 }) => {
                     self.selection = Some(snip::drag_handle(rect, handle, pointer - start, bounds));
                 }
-                Some(Drag::Draw { start }) => self.update_mark(start, pointer),
+                Some(Drag::MoveMark {
+                    index,
+                    last,
+                    checkpointed,
+                }) => {
+                    let delta = pointer - last;
+                    if delta.length_sq() > 0.0 {
+                        if !checkpointed {
+                            self.marks.checkpoint();
+                        }
+                        if let Some(mark) = self.marks.items_mut().get_mut(index) {
+                            mark.translate(delta);
+                        }
+                        self.drag = Some(Drag::MoveMark {
+                            index,
+                            last: pointer,
+                            checkpointed: true,
+                        });
+                    }
+                }
+                Some(Drag::Draw { start }) => self.update_mark(start, pointer, view),
                 Some(Drag::Erase) => {
                     let reach = self.eraser_reach(view);
                     self.marks.erase_at(pointer, reach);
@@ -927,7 +1039,7 @@ impl SnipSession {
         if released {
             match self.drag.take() {
                 Some(Drag::Pending { .. }) => self.selection = Some(self.target(Some(pointer))),
-                Some(Drag::Draw { .. }) => self.commit_mark(),
+                Some(Drag::Draw { .. }) => self.commit_mark(view),
                 _ => {}
             }
         }
@@ -961,9 +1073,30 @@ impl SnipSession {
                 color: self.style.marker_color(),
                 width,
             },
+            Tool::Mosaic if self.style.blur => {
+                // 模糊模式：拖拽矩形框选要模糊的区域，松开时计算一次模糊图像。
+                Mark::Shape {
+                    rect: Rect::from_two_pos(point, point),
+                    ellipse: false,
+                    color: ACCENT,
+                    width: 1.5 * view.scale,
+                }
+            }
             Tool::Mosaic => {
                 let block = (MOSAIC_BLOCK * view.scale).round();
-                Mark::Mosaic(Mosaic::new(&self.capture.image, point, width, block))
+                let (source, offset) = self.mark_source();
+                Mark::Mosaic(Mosaic::new(&source, point - offset, width, block))
+                    .shifted(offset)
+            }
+            Tool::Number => {
+                let number = self.marks.next_number();
+                self.marks.push(Mark::Number {
+                    center: point,
+                    number,
+                    color,
+                    radius: width,
+                });
+                return None;
             }
             Tool::Text => {
                 self.text = Some(TextDraft::new(point, color, width));
@@ -978,12 +1111,12 @@ impl SnipSession {
     }
 
     /// 拖动中更新正在画的标注（限制在选区里）。
-    fn update_mark(&mut self, start: Pos2, point: Pos2) {
+    fn update_mark(&mut self, start: Pos2, point: Pos2, view: &View) {
         let Some(selection) = self.selection else {
             return;
         };
         let point = point.clamp(selection.min, selection.max);
-        let image = &self.capture.image;
+        let (source, offset) = self.mark_source();
         match &mut self.draft {
             Some(Mark::Shape { rect, .. }) => *rect = Rect::from_two_pos(start, point),
             Some(Mark::Arrow { to, .. }) => *to = point,
@@ -1000,17 +1133,37 @@ impl SnipSession {
                     .last()
                     .is_none_or(|last| (point - *last).length() >= 1.0) =>
             {
-                mosaic.extend(image, point);
+                // 将点换算回 source 局部坐标采样，再把新格子加回 offset。
+                let prev_len = mosaic.cells.len();
+                let local = point - offset;
+                mosaic.points.iter_mut().for_each(|p| *p -= offset);
+                mosaic.extend(&source, local);
+                mosaic.points.iter_mut().for_each(|p| *p += offset);
+                for (cell, _) in &mut mosaic.cells[prev_len..] {
+                    *cell = cell.translate(offset);
+                }
             }
             _ => {}
         }
+        let _ = view;
     }
 
     /// 松开鼠标：保留画好的标注（太小的矩形、太短的箭头当作误点丢掉）。
-    fn commit_mark(&mut self) {
+    fn commit_mark(&mut self, view: &View) {
         let Some(mark) = self.draft.take() else {
             return;
         };
+        if self.tool == Some(Tool::Mosaic) && self.style.blur {
+            if let Mark::Shape { rect, .. } = mark {
+                if rect.width() >= 4.0 && rect.height() >= 4.0 {
+                    let (source, offset) = self.mark_source();
+                    let sigma = self.style.size.blur_sigma() * view.scale;
+                    self.marks
+                        .push(Mark::Blur(Blur::new(&source, rect, sigma, offset)));
+                }
+            }
+            return;
+        }
         let keep = match &mark {
             Mark::Shape { rect, .. } => rect.width() >= 2.0 && rect.height() >= 2.0,
             Mark::Arrow { from, to, .. } => (*to - *from).length() >= 4.0,
@@ -1018,6 +1171,15 @@ impl SnipSession {
         };
         if keep {
             self.marks.push(mark);
+        }
+    }
+
+    /// 当前标注采样的源图像及其在整张截图中的左上角偏移（编辑贴图时用贴图原图）。
+    fn mark_source(&self) -> (Arc<RgbaImage>, Vec2) {
+        if let Some(editing) = &self.editing {
+            (editing.image.clone(), editing.rect.min.to_vec2())
+        } else {
+            (Arc::new(self.capture.image.clone()), Vec2::ZERO)
         }
     }
 
@@ -1051,14 +1213,21 @@ impl SnipSession {
                 self.commit_text(ctx, view);
                 // 再点一次已选的工具就取消选择，回到调整选区。
                 self.tool = (self.tool != Some(tool)).then_some(tool);
+                self.selected_mark = None;
             }
             BarAction::Undo => {
                 self.commit_text(ctx, view);
                 self.marks.undo();
+                self.selected_mark = None;
             }
             BarAction::Redo => {
                 self.commit_text(ctx, view);
                 self.marks.redo();
+                self.selected_mark = None;
+            }
+            BarAction::AutoRedact => {
+                self.commit_text(ctx, view);
+                self.start_redact(ctx);
             }
             BarAction::Scroll => self.start_scroll(ctx, view),
             BarAction::Output(output) => {
@@ -1072,6 +1241,7 @@ impl SnipSession {
                 }
             }
             BarAction::Ellipse(ellipse) => self.style.ellipse = ellipse,
+            BarAction::Blur(blur) => self.style.blur = blur,
             BarAction::Color(color) => {
                 self.style.color = color;
                 if let Some(text) = &mut self.text {
@@ -1095,7 +1265,8 @@ impl SnipSession {
             return Outcome::Cancel;
         }
         self.commit_text(ctx, view);
-        self.commit_mark();
+        self.commit_mark(view);
+        self.selected_mark = None;
         let rect = self.selection.unwrap_or_else(|| self.target(pointer));
         if let Some(editing) = self.editing.as_ref().filter(|_| self.marks.is_empty()) {
             // 编辑贴图却没有画标注：输出贴图的原图，分辨率不变。
@@ -1113,6 +1284,111 @@ impl SnipSession {
         }
         let image = self.capture.crop(rect);
         self.finish(output, image, rect)
+    }
+
+    /// 启动后台敏感信息自动检测与打码。
+    fn start_redact(&mut self, ctx: &egui::Context) {
+        if self.redact.is_some() {
+            return;
+        }
+        let Some(selection) = self.selection else {
+            return;
+        };
+        let (image, offset) = if let Some(editing) = &self.editing {
+            (editing.image.clone(), editing.rect.min.to_vec2())
+        } else {
+            (Arc::new(self.capture.crop(selection)), selection.min.to_vec2())
+        };
+        let bounds = Rect::from_min_size(
+            Pos2::ZERO,
+            vec2(image.width() as f32, image.height() as f32),
+        );
+        self.redact_gen = self.redact_gen.wrapping_add(1);
+        let token = self.redact_gen;
+        let (sender, receiver) = mpsc::channel();
+        #[cfg(test)]
+        let recognizer = self.ocr_recognizer.unwrap_or(platform::ocr::recognize);
+        #[cfg(not(test))]
+        let recognizer = platform::ocr::recognize;
+        let ctx_clone = ctx.clone();
+        let viewport = self.viewport_id();
+        let spawn = thread::Builder::new().name("snip-redact".into()).spawn(move || {
+            let result = recognizer(&image).map(|lines| {
+                let rects = redact::find_sensitive_rects(&lines, bounds);
+                (image, offset, rects)
+            });
+            let _ = sender.send(result);
+            ctx_clone.request_repaint_of(viewport);
+        });
+        if spawn.is_ok() {
+            self.redact = Some(RedactJob { token, receiver });
+            self.show_tip("正在检测敏感信息…");
+        } else {
+            self.show_tip("无法启动敏感信息检测");
+        }
+    }
+
+    fn cancel_redact(&mut self) {
+        self.redact_gen = self.redact_gen.wrapping_add(1);
+        self.redact = None;
+    }
+
+    fn poll_redact(&mut self, ctx: &egui::Context, view: &View) {
+        let Some(job) = &self.redact else {
+            return;
+        };
+        match job.receiver.try_recv() {
+            Ok(result) => {
+                let token = job.token;
+                self.redact = None;
+                if token != self.redact_gen || self.selection.is_none() {
+                    return;
+                }
+                match result {
+                    Ok((image, offset, rects)) if !rects.is_empty() => {
+                        let count = rects.len();
+                        let block = (MOSAIC_BLOCK * view.scale).round();
+                        let mosaic = Mosaic::from_rects_offset(&image, &rects, block, offset);
+                        self.marks.push(Mark::Mosaic(mosaic));
+                        self.show_tip(format!("已自动打码 {count} 处"));
+                    }
+                    Ok(_) => self.show_tip("未检测到敏感信息"),
+                    Err(err) => {
+                        tracing::warn!("自动打码识别失败：{err:#}");
+                        self.show_tip("检测失败，请重试");
+                    }
+                }
+            }
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(80));
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.redact = None;
+                self.show_tip("检测中断");
+            }
+        }
+    }
+
+    fn show_tip(&mut self, text: impl Into<String>) {
+        self.tip = Some((text.into(), Instant::now() + TIP_DURATION));
+    }
+
+    fn paint_tip(&mut self, painter: &Painter, ctx: &egui::Context, anchor: Rect) {
+        let Some((text, until)) = &self.tip else {
+            return;
+        };
+        let now = Instant::now();
+        if now >= *until {
+            self.tip = None;
+            return;
+        }
+        ctx.request_repaint_after(*until - now);
+        let galley =
+            painter.layout_no_wrap(text.clone(), FontId::proportional(12.0), Color32::WHITE);
+        let size = galley.size() + vec2(16.0, 8.0);
+        let badge = Rect::from_center_size(pos2(anchor.center().x, anchor.top() - 18.0), size);
+        painter.rect_filled(badge, size.y / 2.0, BADGE);
+        painter.galley(badge.center() - galley.size() / 2.0, galley, Color32::WHITE);
     }
 
     /// 输出裁好的图片。

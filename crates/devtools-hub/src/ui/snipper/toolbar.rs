@@ -45,11 +45,15 @@ pub(super) enum BarAction {
     Tool(Tool),
     Undo,
     Redo,
+    /// 一键自动检测并打码敏感信息。
+    AutoRedact,
     /// 进入滚动截图。
     Scroll,
     Output(Output),
     Size(Size),
     Ellipse(bool),
+    /// 马赛克工具子模式：true 为平滑模糊，false 为马赛克笔刷。
+    Blur(bool),
     Color(Color32),
 }
 
@@ -73,6 +77,8 @@ pub(super) struct BarState {
     pub mode: Mode,
     /// 可以进入滚动截图（没有标注、选区不太小）。
     pub can_scroll: bool,
+    /// 是否正在后台检测敏感信息。
+    pub redacting: bool,
 }
 
 /// 两个工具栏的位置（点）。
@@ -95,23 +101,27 @@ enum Item {
     Tool(Tool),
     Undo,
     Redo,
+    AutoRedact,
     Scroll,
     Output(Output),
     Separator,
 }
 
 /// 编辑贴图时的主工具栏。
-const EDIT_ITEMS: [Item; 15] = [
+const EDIT_ITEMS: [Item; 18] = [
     Item::Tool(Tool::Shape),
     Item::Tool(Tool::Arrow),
     Item::Tool(Tool::Pen),
     Item::Tool(Tool::Marker),
     Item::Tool(Tool::Mosaic),
+    Item::Tool(Tool::Number),
     Item::Tool(Tool::Text),
     Item::Tool(Tool::Eraser),
     Item::Separator,
     Item::Undo,
     Item::Redo,
+    Item::Separator,
+    Item::AutoRedact,
     Item::Separator,
     Item::Output(Output::Cancel),
     Item::Output(Output::Pin),
@@ -119,18 +129,20 @@ const EDIT_ITEMS: [Item; 15] = [
     Item::Output(Output::Copy),
 ];
 
-const SNIP_ITEMS: [Item; 18] = [
+const SNIP_ITEMS: [Item; 20] = [
     Item::Tool(Tool::Shape),
     Item::Tool(Tool::Arrow),
     Item::Tool(Tool::Pen),
     Item::Tool(Tool::Marker),
     Item::Tool(Tool::Mosaic),
+    Item::Tool(Tool::Number),
     Item::Tool(Tool::Text),
     Item::Tool(Tool::Eraser),
     Item::Separator,
     Item::Undo,
     Item::Redo,
     Item::Separator,
+    Item::AutoRedact,
     Item::Scroll,
     Item::Output(Output::Ocr),
     Item::Separator,
@@ -141,18 +153,20 @@ const SNIP_ITEMS: [Item; 18] = [
 ];
 
 /// 不支持滚动截图的平台上普通截屏的工具栏。
-const SNIP_NO_SCROLL_ITEMS: [Item; 17] = [
+const SNIP_NO_SCROLL_ITEMS: [Item; 19] = [
     Item::Tool(Tool::Shape),
     Item::Tool(Tool::Arrow),
     Item::Tool(Tool::Pen),
     Item::Tool(Tool::Marker),
     Item::Tool(Tool::Mosaic),
+    Item::Tool(Tool::Number),
     Item::Tool(Tool::Text),
     Item::Tool(Tool::Eraser),
     Item::Separator,
     Item::Undo,
     Item::Redo,
     Item::Separator,
+    Item::AutoRedact,
     Item::Output(Output::Ocr),
     Item::Separator,
     Item::Output(Output::Cancel),
@@ -196,6 +210,7 @@ fn width(items: &[Item]) -> f32 {
 #[derive(Clone, Copy)]
 enum Prop {
     Shape(bool),
+    MosaicMode(bool),
     Size(Size),
     Color(Color32),
     Separator,
@@ -206,6 +221,13 @@ fn props(tool: Tool) -> Vec<Prop> {
     let mut items = Vec::new();
     if tool == Tool::Shape {
         items.extend([Prop::Shape(false), Prop::Shape(true), Prop::Separator]);
+    }
+    if tool == Tool::Mosaic {
+        items.extend([
+            Prop::MosaicMode(false),
+            Prop::MosaicMode(true),
+            Prop::Separator,
+        ]);
     }
     if tool.has_size() {
         items.extend(Size::ALL.map(Prop::Size));
@@ -223,7 +245,7 @@ fn props_width(items: &[Prop]) -> f32 {
         .map(|item| match item {
             Prop::Separator => SEPARATOR,
             Prop::Color(_) => SWATCH + 2.0,
-            Prop::Shape(_) | Prop::Size(_) => BUTTON,
+            Prop::Shape(_) | Prop::MosaicMode(_) | Prop::Size(_) => BUTTON,
         })
         .sum();
     content + PAD * 2.0
@@ -304,6 +326,17 @@ pub(super) fn show(ui: &Ui, painter: &Painter, bars: &Bars, state: &BarState) ->
                 false,
                 BarAction::Redo,
             ),
+            Item::AutoRedact => (
+                Icon::Redact,
+                if state.redacting {
+                    "正在检测敏感信息…".to_owned()
+                } else {
+                    "一键自动打码（邮箱、手机、IP、密钥、JWT 等）".to_owned()
+                },
+                !state.redacting,
+                state.redacting,
+                BarAction::AutoRedact,
+            ),
             Item::Scroll => (
                 Icon::ScrollCapture,
                 if state.can_scroll {
@@ -362,6 +395,20 @@ pub(super) fn show(ui: &Ui, painter: &Painter, bars: &Bars, state: &BarState) ->
                         action = Some(BarAction::Ellipse(ellipse));
                     }
                 }
+                Prop::MosaicMode(blur) => {
+                    let button_rect =
+                        Rect::from_min_size(pos2(x, rect.top() + PAD), Vec2::splat(BUTTON));
+                    x += BUTTON;
+                    let (icon, hint) = if blur {
+                        (Icon::Blur, "模糊（框选区域）")
+                    } else {
+                        (Icon::Mosaic, "马赛克（画笔）")
+                    };
+                    let selected = state.style.blur == blur;
+                    if button(ui, painter, button_rect, id, icon, hint, true, selected) {
+                        action = Some(BarAction::Blur(blur));
+                    }
+                }
                 Prop::Size(size) => {
                     let button_rect =
                         Rect::from_min_size(pos2(x, rect.top() + PAD), Vec2::splat(BUTTON));
@@ -393,6 +440,7 @@ fn tool_icon(tool: Tool) -> Icon {
         Tool::Pen => Icon::Pencil,
         Tool::Marker => Icon::Marker,
         Tool::Mosaic => Icon::Mosaic,
+        Tool::Number => Icon::Number,
         Tool::Text => Icon::Text,
         Tool::Eraser => Icon::Eraser,
     }
@@ -508,6 +556,9 @@ fn size_button(
         (Tool::Text, Size::Small) => "小号字",
         (Tool::Text, Size::Medium) => "中号字",
         (Tool::Text, Size::Large) => "大号字",
+        (Tool::Number, Size::Small) => "小号序号",
+        (Tool::Number, Size::Medium) => "中号序号",
+        (Tool::Number, Size::Large) => "大号序号",
         (_, Size::Small) => "细",
         (_, Size::Medium) => "中",
         (_, Size::Large) => "粗",

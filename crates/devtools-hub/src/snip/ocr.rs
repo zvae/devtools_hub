@@ -11,7 +11,7 @@
 use std::ops::Range;
 
 use anyhow::Result;
-use egui::{vec2, Rect};
+use egui::{pos2, vec2, Color32, Painter, Pos2, Rect};
 use image::RgbaImage;
 
 /// 识别出的一行文字。
@@ -266,6 +266,132 @@ pub fn to_text_with_spans(lines: &[Line]) -> (String, Vec<Range<usize>>) {
         }
     }
     (text, spans)
+}
+
+/// 图片上选中的一段文字：从 `anchor`（按下的地方）到 `head`（拖到的地方），
+/// 位置是（行下标，行内第几个字符之前）。两边都可以是端点，用得着的时候再看谁在前。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Selection {
+    pub anchor: (usize, usize),
+    pub head: (usize, usize),
+}
+
+impl Selection {
+    /// 起点在前的一套端点。
+    pub fn ends(self) -> ((usize, usize), (usize, usize)) {
+        if self.anchor <= self.head {
+            (self.anchor, self.head)
+        } else {
+            (self.head, self.anchor)
+        }
+    }
+
+    /// 这一行要标亮的字符范围；不在这段里、或者没有字符时为空。
+    pub fn chars_of(self, line: usize, count: usize) -> Option<Range<usize>> {
+        let ((start, from), (end, to)) = self.ends();
+        if line < start || line > end {
+            return None;
+        }
+        let from = if line == start { from } else { 0 };
+        let to = if line == end { to } else { count };
+        (from < to).then_some(from..to)
+    }
+
+    /// 选区是否为空（起止端点重合）。
+    pub fn is_empty(self) -> bool {
+        self.anchor == self.head
+    }
+}
+
+/// 一行文字里第 `chars` 个字符之前的字节数；这一行拼进整段文本时去掉了首尾空白，这里一并减掉。
+pub fn trimmed_offset(text: &str, chars: usize) -> usize {
+    let lead = text.len() - text.trim_start().len();
+    let bytes: usize = text.chars().take(chars).map(char::len_utf8).sum();
+    bytes.saturating_sub(lead)
+}
+
+/// 按阅读顺序提取选中的文本（与 [`to_text_with_spans`] 保持一致的空格 / 制表符 / 换行分隔）。
+pub fn selected_text(lines: &[Line], selection: Selection) -> String {
+    let (text, spans) = to_text_with_spans(lines);
+    let ((start, from), (end, to)) = selection.ends();
+    let (Some(first), Some(last)) = (spans.get(start), spans.get(end)) else {
+        return String::new();
+    };
+    let Some(first_line) = lines.get(start) else {
+        return String::new();
+    };
+    let Some(last_line) = lines.get(end) else {
+        return String::new();
+    };
+    let from = (first.start + trimmed_offset(&first_line.text, from)).min(text.len());
+    let to = (last.start + trimmed_offset(&last_line.text, to))
+        .min(last.end)
+        .min(text.len());
+    if from < to {
+        text[from..to].to_owned()
+    } else {
+        String::new()
+    }
+}
+
+/// 图片里的矩形在屏幕上的位置：`origin` 是图片左上角，`scale` 是图像像素到点的比例。
+pub fn screen_rect(rect: Rect, origin: Pos2, scale: f32) -> Rect {
+    Rect::from_min_max(
+        origin + rect.min.to_vec2() * scale,
+        origin + rect.max.to_vec2() * scale,
+    )
+}
+
+/// `pos`（屏幕坐标）落在哪一行文字上；允许稍微超出一点，点击更容易命中。
+pub fn line_at(lines: &[Line], origin: Pos2, scale: f32, pos: Pos2) -> Option<usize> {
+    lines.iter().position(|line| {
+        screen_rect(line.rect, origin, scale)
+            .expand(2.0)
+            .contains(pos)
+    })
+}
+
+/// `pos`（屏幕坐标）落在哪个位置：行下标，以及这一行的第几个字符之前。
+///
+/// 落在某个字的左半边算这个字之前，右半边算下一个字之前（与文字光标一样）。
+pub fn caret_at(lines: &[Line], origin: Pos2, scale: f32, pos: Pos2) -> Option<(usize, usize)> {
+    let index = line_at(lines, origin, scale, pos)?;
+    let cells = &lines[index].chars;
+    let caret = cells
+        .iter()
+        .position(|cell| pos.x < screen_rect(*cell, origin, scale).center().x)
+        .unwrap_or(cells.len());
+    Some((index, caret))
+}
+
+/// 在图片上绘制选中的字符高亮。
+pub fn paint_selection(
+    painter: &Painter,
+    lines: &[Line],
+    selection: Selection,
+    origin: Pos2,
+    scale: f32,
+    color: Color32,
+) {
+    for (index, line) in lines.iter().enumerate() {
+        let Some(range) = selection.chars_of(index, line.chars.len()) else {
+            continue;
+        };
+        let Some(cells) = line.chars.get(range) else {
+            continue;
+        };
+        let (Some(first), Some(last)) = (cells.first(), cells.last()) else {
+            continue;
+        };
+        let band = screen_rect(line.rect, origin, scale);
+        let left = screen_rect(*first, origin, scale).left();
+        let right = screen_rect(*last, origin, scale).right().max(left + 2.0);
+        let area = Rect::from_min_max(
+            pos2(left, band.top()),
+            pos2(right.min(band.right()), band.bottom()),
+        );
+        painter.rect_filled(area.expand(1.0), 2.0, color);
+    }
 }
 
 /// 去掉两个汉字（以及汉字与中文标点）之间的空格：Windows 把每个汉字当作一个单词，单词之间用空格连接。

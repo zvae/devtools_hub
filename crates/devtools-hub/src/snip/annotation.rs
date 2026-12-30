@@ -3,9 +3,13 @@
 //! 处理形状、画笔、文字、马赛克、橡皮擦与撤销重做，供截图和贴图共用。
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use egui::{pos2, vec2, Color32, Pos2, Rect, Vec2};
 use image::RgbaImage;
+
+static NEXT_BLUR_ID: AtomicU64 = AtomicU64::new(1);
 
 /// 标注工具（工具栏上从左到右的顺序，与 Snipaste 一致）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,8 +21,10 @@ pub enum Tool {
     Pen,
     /// 记号笔（半透明的粗笔）。
     Marker,
-    /// 马赛克（笔刷）。
+    /// 马赛克 / 模糊。
     Mosaic,
+    /// 序号徽章（1、2、3…）。
+    Number,
     Text,
     /// 橡皮擦：擦掉碰到的标注。
     Eraser,
@@ -32,18 +38,19 @@ impl Tool {
             Tool::Arrow => "箭头",
             Tool::Pen => "画笔",
             Tool::Marker => "记号笔",
-            Tool::Mosaic => "马赛克",
+            Tool::Mosaic => "马赛克 / 模糊",
+            Tool::Number => "序号",
             Tool::Text => "文字",
             Tool::Eraser => "橡皮擦",
         }
     }
 
-    /// 是否可以选颜色（马赛克、橡皮擦没有颜色）。
+    /// 是否可以选颜色（马赛克 / 模糊、橡皮擦没有颜色）。
     pub fn has_color(self) -> bool {
         !matches!(self, Tool::Mosaic | Tool::Eraser)
     }
 
-    /// 是否可以选粗细（文字工具是字号）。
+    /// 是否可以选粗细（文字工具是字号，序号是圆角半径）。
     pub fn has_size(self) -> bool {
         self != Tool::Eraser
     }
@@ -66,6 +73,8 @@ impl Size {
             Tool::Shape | Tool::Arrow | Tool::Pen => [2.0, 4.0, 7.0],
             Tool::Marker => [12.0, 18.0, 26.0],
             Tool::Mosaic => [14.0, 24.0, 40.0],
+            // 序号徽章半径（逻辑点）。
+            Tool::Number => [11.0, 14.0, 18.0],
             Tool::Text => [14.0, 20.0, 30.0],
             // 橡皮擦的判定范围。
             Tool::Eraser => [8.0, 8.0, 8.0],
@@ -93,13 +102,26 @@ pub const COLORS: [Color32; 8] = [
 /// 记号笔的不透明度。
 const MARKER_ALPHA: u8 = 110;
 
-/// 当前选择的颜色、粗细与形状。
+impl Size {
+    /// 模糊模式的 sigma（逻辑点）。
+    pub fn blur_sigma(self) -> f32 {
+        match self {
+            Size::Small => 4.0,
+            Size::Medium => 8.0,
+            Size::Large => 14.0,
+        }
+    }
+}
+
+/// 当前选择的颜色、粗细、形状与遮挡方式。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Style {
     pub color: Color32,
     pub size: Size,
     /// 形状工具画椭圆（否则是矩形）。
     pub ellipse: bool,
+    /// 马赛克工具使用平滑高斯模糊框（否则是马赛克笔刷）。
+    pub blur: bool,
 }
 
 impl Default for Style {
@@ -108,6 +130,7 @@ impl Default for Style {
             color: COLORS[0],
             size: Size::Medium,
             ellipse: false,
+            blur: false,
         }
     }
 }
@@ -142,6 +165,14 @@ pub enum Mark {
         width: f32,
     },
     Mosaic(Mosaic),
+    Blur(Blur),
+    Number {
+        center: Pos2,
+        number: u32,
+        color: Color32,
+        /// 徽章半径（像素）。
+        radius: f32,
+    },
     Text {
         /// 左上角。
         pos: Pos2,
@@ -196,11 +227,138 @@ impl Mark {
                 distance_to_polyline(point, points) <= width / 2.0 + tolerance
             }
             Mark::Mosaic(mosaic) => {
-                distance_to_polyline(point, &mosaic.points) <= mosaic.width / 2.0 + tolerance
+                if !mosaic.points.is_empty()
+                    && distance_to_polyline(point, &mosaic.points) <= mosaic.width / 2.0 + tolerance
+                {
+                    return true;
+                }
+                mosaic
+                    .cells
+                    .iter()
+                    .any(|(cell, _)| cell.expand(tolerance).contains(point))
+            }
+            Mark::Blur(blur) => blur.rect.expand(tolerance).contains(point),
+            Mark::Number { center, radius, .. } => {
+                (point - *center).length() <= *radius + tolerance
             }
             Mark::Text { pos, extent, .. } => Rect::from_min_size(*pos, *extent)
                 .expand(tolerance)
                 .contains(point),
+        }
+    }
+
+    /// 标注的包围盒（像素坐标），用于绘制选中框。
+    pub fn bounds(&self) -> Rect {
+        match self {
+            Mark::Shape { rect, width, .. } => rect.expand(width / 2.0),
+            Mark::Arrow {
+                from, to, width, ..
+            } => {
+                let (head, _) = arrow_head(*from, *to, *width);
+                Rect::from_two_pos(*from, *to)
+                    .union(Rect::from_two_pos(head[0], head[1]))
+                    .union(Rect::from_two_pos(head[0], head[2]))
+                    .expand(width / 2.0)
+            }
+            Mark::Stroke { points, width, .. } => {
+                let Some(first) = points.first().copied() else {
+                    return Rect::NOTHING;
+                };
+                points
+                    .iter()
+                    .fold(Rect::from_min_max(first, first), |acc, p| {
+                        acc.union(Rect::from_min_max(*p, *p))
+                    })
+                    .expand(width / 2.0)
+            }
+            Mark::Mosaic(mosaic) => {
+                let Some((first, _)) = mosaic.cells.first() else {
+                    return Rect::NOTHING;
+                };
+                mosaic
+                    .cells
+                    .iter()
+                    .fold(*first, |acc, (cell, _)| acc.union(*cell))
+            }
+            Mark::Blur(blur) => blur.rect,
+            Mark::Number { center, radius, .. } => {
+                Rect::from_center_size(*center, Vec2::splat(*radius * 2.0))
+            }
+            Mark::Text { pos, extent, .. } => Rect::from_min_size(*pos, *extent),
+        }
+    }
+
+    /// 平移标注（像素坐标）。
+    pub fn translate(&mut self, delta: Vec2) {
+        match self {
+            Mark::Shape { rect, .. } => *rect = rect.translate(delta),
+            Mark::Arrow { from, to, .. } => {
+                *from += delta;
+                *to += delta;
+            }
+            Mark::Stroke { points, .. } => {
+                for p in points {
+                    *p += delta;
+                }
+            }
+            Mark::Mosaic(mosaic) => {
+                for p in &mut mosaic.points {
+                    *p += delta;
+                }
+                for (cell, _) in &mut mosaic.cells {
+                    *cell = cell.translate(delta);
+                }
+            }
+            Mark::Blur(blur) => blur.rect = blur.rect.translate(delta),
+            Mark::Number { center, .. } => *center += delta,
+            Mark::Text { pos, .. } => *pos += delta,
+        }
+    }
+
+    /// 返回平移后的标注。
+    pub fn shifted(mut self, delta: Vec2) -> Self {
+        if delta != Vec2::ZERO {
+            self.translate(delta);
+        }
+        self
+    }
+}
+
+/// 矩形模糊标注：保存模糊后的小图，拖动和重绘时直接贴纹理，不重复计算。
+#[derive(Clone, Debug)]
+pub struct Blur {
+    pub id: u64,
+    pub rect: Rect,
+    pub sigma: f32,
+    pub image: Arc<RgbaImage>,
+}
+
+impl PartialEq for Blur {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.rect == other.rect
+            && self.sigma == other.sigma
+            && Arc::ptr_eq(&self.image, &other.image)
+    }
+}
+
+impl Blur {
+    /// 从 `source` 裁剪出 `rect`（减去 `offset`）并做快速模糊。
+    pub fn new(source: &RgbaImage, rect: Rect, sigma: f32, offset: Vec2) -> Self {
+        let local = rect.translate(-offset);
+        let x0 = (local.min.x.floor().max(0.0) as u32).min(source.width().saturating_sub(1));
+        let y0 = (local.min.y.floor().max(0.0) as u32).min(source.height().saturating_sub(1));
+        let x1 = (local.max.x.ceil().max(x0 as f32 + 1.0) as u32).min(source.width());
+        let y1 = (local.max.y.ceil().max(y0 as f32 + 1.0) as u32).min(source.height());
+        let width = (x1.saturating_sub(x0)).max(1);
+        let height = (y1.saturating_sub(y0)).max(1);
+        let crop = image::imageops::crop_imm(source, x0, y0, width, height).to_image();
+        let blurred = image::imageops::fast_blur(&crop, sigma.max(1.0));
+        Self {
+            id: NEXT_BLUR_ID.fetch_add(1, Ordering::Relaxed),
+            rect,
+            sigma,
+            image: Arc::new(blurred),
         }
     }
 }
@@ -229,6 +387,56 @@ impl Mosaic {
             seen: HashSet::new(),
         };
         mosaic.extend(image, start);
+        mosaic
+    }
+
+    /// 按一组像素矩形生成马赛克（用于一键自动打码）：`rects` 为 `source` 的本地坐标，
+    /// 生成的格子加上 `offset` 放回目标坐标系。
+    pub fn from_rects_offset(source: &RgbaImage, rects: &[Rect], block: f32, offset: Vec2) -> Self {
+        let block = block.max(2.0);
+        let bounds = Rect::from_min_size(
+            Pos2::ZERO,
+            vec2(source.width() as f32, source.height() as f32),
+        );
+        let mut mosaic = Self {
+            points: Vec::new(),
+            width: block,
+            block,
+            cells: Vec::new(),
+            seen: HashSet::new(),
+        };
+        for raw in rects {
+            let rect = raw.intersect(bounds);
+            if !rect.is_positive() {
+                continue;
+            }
+            let (x0, y0) = (
+                (rect.min.x / block).floor() as i32,
+                (rect.min.y / block).floor() as i32,
+            );
+            let (x1, y1) = (
+                (rect.max.x / block).ceil() as i32,
+                (rect.max.y / block).ceil() as i32,
+            );
+            for gy in y0..y1 {
+                for gx in x0..x1 {
+                    if mosaic.seen.contains(&(gx, gy)) {
+                        continue;
+                    }
+                    let cell = Rect::from_min_size(
+                        pos2(gx as f32 * block, gy as f32 * block),
+                        Vec2::splat(block),
+                    )
+                    .intersect(bounds);
+                    if !cell.is_positive() {
+                        continue;
+                    }
+                    mosaic.seen.insert((gx, gy));
+                    let color = average_color(source, cell);
+                    mosaic.cells.push((cell.translate(offset), color));
+                }
+            }
+        }
         mosaic
     }
 
@@ -349,8 +557,32 @@ impl Marks {
         &self.items
     }
 
+    pub fn items_mut(&mut self) -> &mut [Mark] {
+        &mut self.items
+    }
+
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+
+    /// 下一个序号徽章的编号（从现有序号最大值 + 1 开始，没有时为 1）。
+    pub fn next_number(&self) -> u32 {
+        self.items
+            .iter()
+            .filter_map(|mark| match mark {
+                Mark::Number { number, .. } => Some(*number),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+            + 1
+    }
+
+    /// 找到点上最上层的标注下标。
+    pub fn hit_index(&self, point: Pos2, tolerance: f32) -> Option<usize> {
+        self.items
+            .iter()
+            .rposition(|mark| mark.hit(point, tolerance))
     }
 
     /// 加一个标注。
@@ -359,13 +591,19 @@ impl Marks {
         self.items.push(mark);
     }
 
+    /// 删除指定下标的标注，返回是否成功。
+    pub fn remove(&mut self, index: usize) -> bool {
+        if index >= self.items.len() {
+            return false;
+        }
+        self.checkpoint();
+        self.items.remove(index);
+        true
+    }
+
     /// 擦掉点上最上层的标注，返回是否擦掉了。
     pub fn erase_at(&mut self, point: Pos2, tolerance: f32) -> bool {
-        let Some(index) = self
-            .items
-            .iter()
-            .rposition(|mark| mark.hit(point, tolerance))
-        else {
+        let Some(index) = self.hit_index(point, tolerance) else {
             return false;
         };
         self.checkpoint();
@@ -400,7 +638,7 @@ impl Marks {
     }
 
     /// 修改之前保存当前状态；新的修改让重做失效。
-    fn checkpoint(&mut self) {
+    pub fn checkpoint(&mut self) {
         self.undo.push(self.items.clone());
         self.redo.clear();
     }

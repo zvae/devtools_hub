@@ -597,8 +597,17 @@ fn scrolling_frames(_: &Capture, rect: Rect, _: Option<u32>) -> scroll::FrameSou
 fn scroll_button() -> Pos2 {
     let screen = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
     let bars = toolbar::layout(rect(100.0, 50.0, 300.0, 200.0), screen, None, Mode::Snip);
-    // 7 个工具、分隔线、撤销、重做、分隔线之后是长截图。
-    bars.main.left_top() + vec2(4.0 + 7.0 * 30.0 + 9.0 + 2.0 * 30.0 + 9.0 + 15.0, 4.0 + 15.0)
+    // 8 个工具、分隔线、撤销、重做、分隔线、一键打码之后是长截图。
+    bars.main.left_top()
+        + vec2(
+            4.0 + 8.0 * 30.0 + 9.0 + 2.0 * 30.0 + 9.0 + 30.0 + 15.0,
+            4.0 + 15.0,
+        )
+}
+
+/// 主工具栏上“一键自动打码”按钮的中心（长截图左边一格）。
+fn redact_button() -> Pos2 {
+    scroll_button() - vec2(30.0, 0.0)
 }
 
 /// 等后台线程把长图拼到至少 `height` 像素高（最多等 5 秒）。
@@ -704,6 +713,97 @@ fn scroll_capture_needs_no_marks_and_a_large_enough_selection() {
     session.marks = Marks::default();
     session.selection = Some(rect(10.0, 10.0, 60.0, 200.0));
     assert!(!session.can_scroll());
+}
+
+#[test]
+fn numbering_blur_and_mark_selection_editing() {
+    let mut harness = harness();
+    select_area(&mut harness);
+    // 1) 序号工具：点击两次自动递增 1、2。
+    harness.state_mut().session.tool = Some(Tool::Number);
+    click(&mut harness, pos2(150.0, 100.0));
+    click(&mut harness, pos2(200.0, 100.0));
+    assert_eq!(marks(&harness).len(), 2);
+    match &marks(&harness)[0] {
+        Mark::Number { number, .. } => assert_eq!(*number, 1),
+        other => panic!("expected Mark::Number, got {other:?}"),
+    }
+    match &marks(&harness)[1] {
+        Mark::Number { number, .. } => assert_eq!(*number, 2),
+        other => panic!("expected Mark::Number, got {other:?}"),
+    }
+
+    // 2) 模糊模式：框选区域生成 Mark::Blur（放在下方，不与上方序号重叠）。
+    {
+        let s = &mut harness.state_mut().session;
+        s.tool = Some(Tool::Mosaic);
+        s.style.blur = true;
+    }
+    drag(&mut harness, pos2(120.0, 145.0), pos2(190.0, 190.0));
+    assert_eq!(marks(&harness).len(), 3);
+    assert!(matches!(&marks(&harness)[2], Mark::Blur(_)));
+
+    // 3) 无工具模式下：点击序号 1 选中、拖动移动、Delete 删除、Undo 恢复。
+    harness.state_mut().session.tool = None;
+    let before = match &marks(&harness)[0] {
+        Mark::Number { center, .. } => *center,
+        _ => unreachable!(),
+    };
+    drag(&mut harness, pos2(150.0, 100.0), pos2(165.0, 105.0));
+    assert_eq!(harness.state().session.selected_mark, Some(0));
+    let after = match &marks(&harness)[0] {
+        Mark::Number { center, .. } => *center,
+        _ => unreachable!(),
+    };
+    assert!((after.x - (before.x + 15.0)).abs() < 2.0);
+
+    // 按 Esc 先取消选中，不退出截屏。
+    harness.key_press(Key::Escape);
+    harness.step();
+    assert_eq!(harness.state().session.selected_mark, None);
+    assert!(harness.state().outcome.is_none());
+
+    // 再点中并按 Delete 删除。
+    click(&mut harness, after);
+    assert_eq!(harness.state().session.selected_mark, Some(0));
+    harness.key_press(Key::Delete);
+    harness.step();
+    assert_eq!(marks(&harness).len(), 2);
+
+    // Undo 恢复。
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.step();
+    assert_eq!(marks(&harness).len(), 3);
+}
+
+#[test]
+fn auto_redact_masks_sensitive_lines() {
+    fn fake_ocr(_: &RgbaImage) -> anyhow::Result<Vec<crate::snip::ocr::Line>> {
+        let mut lines = vec![crate::snip::ocr::Line::new(
+            "api_key=sk-1234567890abcdef",
+            Rect::from_min_size(pos2(10.0, 10.0), vec2(160.0, 20.0)),
+        )];
+        crate::snip::ocr::fill_chars(&mut lines);
+        Ok(lines)
+    }
+
+    let mut harness = harness();
+    harness.state_mut().session.ocr_recognizer = Some(fake_ocr);
+    select_area(&mut harness);
+    click(&mut harness, redact_button());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while marks(&harness).is_empty() {
+        harness.step();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "自动打码任务一直没有完成"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(matches!(&marks(&harness)[0], Mark::Mosaic(m) if !m.cells.is_empty()));
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.step();
+    assert!(marks(&harness).is_empty());
 }
 
 /// 离屏渲染截屏遮罩（选区、各种标注、工具栏与属性栏），输出 PNG 供人工检查。

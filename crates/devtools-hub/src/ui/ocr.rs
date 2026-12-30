@@ -36,7 +36,12 @@ use super::HubApp;
 use crate::keys;
 use crate::platform::{self, panel as native_panel, Anchor, Placement};
 use crate::shared::{AppEvent, Shared};
-use crate::snip::{self, ocr::Line};
+use crate::snip::{
+    self,
+    ocr::{caret_at, paint_selection, trimmed_offset, Line, Selection},
+};
+#[cfg(test)]
+use crate::snip::ocr::line_at;
 
 /// 右边文字的字号。
 const FONT_SIZE: f32 = 14.0;
@@ -106,36 +111,6 @@ struct Job {
     reveal: bool,
 }
 
-/// 图片上选中的一段文字：从 `anchor`（按下的地方）到 `head`（拖到的地方），
-/// 位置是（行下标，行内第几个字符之前）。两边都可以是端点，用得着的时候再看谁在前。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Selection {
-    anchor: (usize, usize),
-    head: (usize, usize),
-}
-
-impl Selection {
-    /// 起点在前的一套端点。
-    fn ends(self) -> ((usize, usize), (usize, usize)) {
-        if self.anchor <= self.head {
-            (self.anchor, self.head)
-        } else {
-            (self.head, self.anchor)
-        }
-    }
-
-    /// 这一行要标亮的字符范围；不在这段里、或者没有字符时为空。
-    fn chars_of(self, line: usize, count: usize) -> Option<Range<usize>> {
-        let ((start, from), (end, to)) = self.ends();
-        if line < start || line > end {
-            return None;
-        }
-        let from = if line == start { from } else { 0 };
-        let to = if line == end { to } else { count };
-        (from < to).then_some(from..to)
-    }
-}
-
 enum State {
     Loading { started: Instant },
     Running { started: Instant },
@@ -163,13 +138,6 @@ impl Job {
         let to = (last.start + trimmed_offset(&lines.get(end)?.text, to)).min(last.end);
         (from < to).then_some(from..to)
     }
-}
-
-/// 一行文字里第 `chars` 个字符之前的字节数；这一行拼进整段文本时去掉了首尾空白，这里一并减掉。
-fn trimmed_offset(text: &str, chars: usize) -> usize {
-    let lead = text.len() - text.trim_start().len();
-    let bytes: usize = text.chars().take(chars).map(char::len_utf8).sum();
-    bytes.saturating_sub(lead)
 }
 
 /// 每个任务的身份；即使某个旧 worker 晚于新任务返回，也不能覆盖新页面。
@@ -822,25 +790,14 @@ fn image_view(ui: &mut Ui, job: &mut Job, palette: &Palette, actions: &mut Vec<O
             *reveal = true;
         }
         if let Some(selection) = *selection {
-            for (index, line) in lines.iter().enumerate() {
-                let Some(range) = selection.chars_of(index, line.chars.len()) else {
-                    continue;
-                };
-                let Some(cells) = line.chars.get(range) else {
-                    continue;
-                };
-                let (Some(first), Some(last)) = (cells.first(), cells.last()) else {
-                    continue;
-                };
-                let band = screen_rect(line.rect, rect.min, scale);
-                let left = screen_rect(*first, rect.min, scale).left();
-                let right = screen_rect(*last, rect.min, scale).right().max(left + 2.0);
-                let area = Rect::from_min_max(
-                    pos2(left, band.top()),
-                    pos2(right.min(band.right()), band.bottom()),
-                );
-                painter.rect_filled(area.expand(1.0), 2.0, palette.accent.gamma_multiply(0.30));
-            }
+            paint_selection(
+                &painter,
+                lines,
+                selection,
+                rect.min,
+                scale,
+                palette.accent.gamma_multiply(0.30),
+            );
         }
         if let Some((index, _)) = caret {
             ctx.set_cursor_icon(CursorIcon::Text);
@@ -852,36 +809,6 @@ fn image_view(ui: &mut Ui, job: &mut Job, palette: &Palette, actions: &mut Vec<O
     });
     job.offset = output.state.offset;
     zoom_bar(ui, viewport, zoom, job, palette);
-}
-
-/// 图片里的矩形在屏幕上的位置：`origin` 是图片左上角，`scale` 是图像像素到点的比例。
-fn screen_rect(rect: Rect, origin: Pos2, scale: f32) -> Rect {
-    Rect::from_min_max(
-        origin + rect.min.to_vec2() * scale,
-        origin + rect.max.to_vec2() * scale,
-    )
-}
-
-/// `pos`（屏幕坐标）落在哪一行文字上；允许稍微超出一点，点击更容易命中。
-fn line_at(lines: &[Line], origin: Pos2, scale: f32, pos: Pos2) -> Option<usize> {
-    lines.iter().position(|line| {
-        screen_rect(line.rect, origin, scale)
-            .expand(2.0)
-            .contains(pos)
-    })
-}
-
-/// `pos`（屏幕坐标）落在哪个位置：行下标，以及这一行的第几个字符之前。
-///
-/// 落在某个字的左半边算这个字之前，右半边算下一个字之前（与文字光标一样）。
-fn caret_at(lines: &[Line], origin: Pos2, scale: f32, pos: Pos2) -> Option<(usize, usize)> {
-    let index = line_at(lines, origin, scale, pos)?;
-    let cells = &lines[index].chars;
-    let caret = cells
-        .iter()
-        .position(|cell| pos.x < screen_rect(*cell, origin, scale).center().x)
-        .unwrap_or(cells.len());
-    Some((index, caret))
 }
 
 /// 缩放之后让鼠标下面那个图像点停在原处的滚动偏移。

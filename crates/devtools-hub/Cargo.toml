@@ -35,6 +35,7 @@ egui.workspace = true
 global-hotkey.workspace = true
 image.workspace = true
 raw-window-handle.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true

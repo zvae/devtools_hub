@@ -84,11 +84,13 @@ pub enum AppEvent {
 }
 
 /// 贴图窗口自己做不了、交给界面执行的操作（需要剪贴板、对话框或弹出菜单）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PinRequest {
     /// 弹出右键菜单。
     Menu,
     Copy,
+    /// 复制贴图中拖选的文字（照常进入剪贴板历史）。
+    CopyText(String),
     Save,
     /// 编辑标注：在贴图上重新打开截屏遮罩和标注工具栏。
     Edit,

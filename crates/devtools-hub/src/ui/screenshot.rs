@@ -423,6 +423,12 @@ impl HubApp {
         match request {
             PinRequest::Menu => self.pin_menu(id),
             PinRequest::Copy => self.pin_action(id, PinAction::Copy),
+            PinRequest::CopyText(text) => {
+                if !text.is_empty() {
+                    let snapshot = devtools_clipboard::Snapshot::from_text(&text);
+                    self.pasteboard().write(&snapshot);
+                }
+            }
             PinRequest::Save => self.pin_action(id, PinAction::Save),
             PinRequest::Edit => self.pin_action(id, PinAction::Edit),
             PinRequest::Ocr => self.pin_action(id, PinAction::Ocr),

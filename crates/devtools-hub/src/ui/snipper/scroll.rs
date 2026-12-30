@@ -441,6 +441,7 @@ impl SnipSession {
             can_redo: false,
             mode: Mode::Scroll,
             can_scroll: false,
+            redacting: false,
         };
         let mut output = match toolbar::show(ui, &painter, &bars, &state) {
             Some(BarAction::Output(output)) => Some(output),

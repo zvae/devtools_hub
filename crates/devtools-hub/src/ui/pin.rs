@@ -14,17 +14,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use egui::{
-    pos2, vec2, Color32, ColorImage, Event, FontId, Id, Key, Modifiers, MouseWheelUnit, Painter,
-    PointerButton, Pos2, Rect, Sense, Spinner, Stroke, StrokeKind, TextureHandle, TextureOptions,
-    Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, WindowLevel,
+    pos2, vec2, Color32, ColorImage, CursorIcon, Event, FontId, Id, Key, Modifiers,
+    MouseWheelUnit, Painter, PointerButton, Pos2, Rect, Sense, Spinner, Stroke, StrokeKind,
+    TextureHandle, TextureOptions, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
+    WindowLevel,
 };
 use image::RgbaImage;
 use tray_icon::menu::accelerator::Code;
 
 use super::native_menu::{self, Entry};
-use crate::platform::floating;
+use crate::platform::{self, floating};
 use crate::shared::{AppEvent, PinRequest, Shared};
-use crate::snip;
+use crate::snip::{self, ocr};
 
 /// 贴图获得焦点、鼠标悬停时的边框颜色（与界面的强调色一致）。
 const ACCENT: Color32 = Color32::from_rgb(0x30, 0x7b, 0xf6);
@@ -75,9 +76,27 @@ pub struct Pin {
     state: Arc<Mutex<PinState>>,
 }
 
+/// 贴图后台文字识别的状态（鼠标首次悬停时按需触发，旋转/翻转/换图后清空）。
+enum PinOcr {
+    Idle,
+    Running {
+        gen: u64,
+        receiver: Receiver<anyhow::Result<Vec<ocr::Line>>>,
+    },
+    Ready(Vec<ocr::Line>),
+    Failed,
+}
+
 /// 贴图窗口的状态，由主界面和窗口回调共享（都在主线程，锁只是为了满足延迟视口回调的 `Send + Sync`）。
 struct PinState {
     worker: Option<std::thread::JoinHandle<()>>,
+    ocr_worker: Option<std::thread::JoinHandle<()>>,
+    ocr: PinOcr,
+    ocr_gen: u64,
+    #[cfg(test)]
+    ocr_recognizer: Option<fn(&RgbaImage) -> anyhow::Result<Vec<ocr::Line>>>,
+    text_sel: Option<ocr::Selection>,
+    text_dragging: bool,
     id: u64,
     title: String,
     viewport: ViewportId,
@@ -185,6 +204,13 @@ impl Pin {
             .with_window_level(WindowLevel::AlwaysOnTop);
         let state = PinState {
             worker: None,
+            ocr_worker: None,
+            ocr: PinOcr::Idle,
+            ocr_gen: 0,
+            #[cfg(test)]
+            ocr_recognizer: None,
+            text_sel: None,
+            text_dragging: false,
             id,
             title,
             viewport,
@@ -261,6 +287,7 @@ impl Pin {
         state.preparing = None;
         state.prepared = None;
         state.texture = None;
+        state.reset_ocr();
         state.worker.take()
     }
 
@@ -279,6 +306,7 @@ impl Pin {
         state.base = size;
         state.zoom = 1.0;
         state.anchor = None;
+        state.reset_ocr();
         ctx.request_repaint_of(self.viewport);
     }
 
@@ -458,30 +486,108 @@ impl PinState {
         }
 
         self.screen_rect = ctx.input(|i| i.viewport().outer_rect);
+        self.poll_ocr(&ctx);
         let response = ui.interact(rect, Id::new(("pin", self.id)), Sense::click_and_drag());
-        if response.drag_started_by(PointerButton::Primary) {
+        let pointer_hover = ctx.input(|i| i.pointer.hover_pos());
+        let image_ready = self.preparing.is_none();
+        if image_ready && pointer_hover.is_some_and(|p| rect.contains(p)) {
+            self.ensure_ocr(&ctx);
+        }
+        let scale = if self.image.width() > 0 {
+            rect.width() / self.image.width() as f32
+        } else {
+            1.0
+        };
+        let cmd_held = ctx.input(|i| i.modifiers.command);
+        let lines = match &self.ocr {
+            PinOcr::Ready(lines) => lines.as_slice(),
+            _ => &[],
+        };
+        let hover_caret =
+            pointer_hover.and_then(|pos| ocr::caret_at(lines, rect.min, scale, pos));
+        let (pressed, down, released, press_origin, interact_pos) = ctx.input(|i| {
+            (
+                i.pointer.primary_pressed(),
+                i.pointer.primary_down(),
+                i.pointer.primary_released(),
+                i.pointer.press_origin(),
+                i.pointer.interact_pos(),
+            )
+        });
+        if pressed && !cmd_held {
+            if let Some(anchor) = press_origin
+                .or(pointer_hover)
+                .and_then(|pos| ocr::caret_at(lines, rect.min, scale, pos))
+            {
+                self.text_dragging = true;
+                self.text_sel = Some(ocr::Selection {
+                    anchor,
+                    head: anchor,
+                });
+            } else {
+                self.text_sel = None;
+            }
+        }
+        if self.text_dragging && down {
+            if let Some(head) = interact_pos
+                .or(pointer_hover)
+                .and_then(|pos| ocr::caret_at(lines, rect.min, scale, pos))
+            {
+                if let Some(sel) = &mut self.text_sel {
+                    sel.head = head;
+                }
+            }
+        }
+        let mut show_copy_tip = false;
+        if self.text_dragging && released {
+            self.text_dragging = false;
+            if self.text_sel.is_some_and(ocr::Selection::is_empty) {
+                self.text_sel = None;
+            } else if self.text_sel.is_some() {
+                show_copy_tip = true;
+            }
+        }
+        if hover_caret.is_some() && !cmd_held && !self.text_dragging {
+            ctx.set_cursor_icon(CursorIcon::Text);
+        } else if self.text_dragging {
+            ctx.set_cursor_icon(CursorIcon::Text);
+        }
+        if !self.text_dragging && response.drag_started_by(PointerButton::Primary) {
             // 拖动会移动窗口，之后以 egui 报告的位置为准。
             self.set_frame = None;
-            let grab = ctx
-                .input(|i| i.pointer.press_origin())
-                .map_or(Vec2::ZERO, |origin| origin - rect.min);
+            let grab = press_origin.map_or(Vec2::ZERO, |origin| origin - rect.min);
             if !floating::start_drag(&self.title, grab) {
                 ctx.send_viewport_cmd(ViewportCommand::StartDrag);
             }
         }
         // Windows 上由平台层跟着鼠标移动窗口（系统的拖动不让窗口顶部超出屏幕，见 `floating::start_drag`）。
-        if response.dragged_by(PointerButton::Primary) {
+        if !self.text_dragging && response.dragged_by(PointerButton::Primary) {
             floating::drag_moved();
         }
         if response.drag_stopped() {
             floating::end_drag();
         }
-        if response.double_clicked() {
+        let close_on_double_click =
+            response.double_clicked() && !self.text_dragging && hover_caret.is_none();
+        if response.secondary_clicked() {
+            shared.post(AppEvent::Pin(self.id, PinRequest::Menu));
+        }
+        if let Some(sel) = self.text_sel {
+            ocr::paint_selection(
+                &painter,
+                lines,
+                sel,
+                rect.min,
+                scale,
+                ACCENT.gamma_multiply(0.32),
+            );
+        }
+        if close_on_double_click {
             self.close(&ctx);
             return;
         }
-        if response.secondary_clicked() {
-            shared.post(AppEvent::Pin(self.id, PinRequest::Menu));
+        if show_copy_tip {
+            self.show_tip("按 ⌘C 复制选中文字");
         }
         self.wheel(ui, &ctx, rect);
         self.keys(ui, &ctx, shared);
@@ -655,7 +761,19 @@ impl PinState {
             self.set_zoom(self.zoom * factor);
         }
         match action {
-            Some(PinAction::Copy) => shared.post(AppEvent::Pin(self.id, PinRequest::Copy)),
+            Some(PinAction::Copy) => {
+                if let Some(text) = self.selected_text() {
+                    shared.post(AppEvent::Pin(self.id, PinRequest::CopyText(text)));
+                    self.show_tip("已复制文字");
+                } else {
+                    shared.post(AppEvent::Pin(self.id, PinRequest::Copy));
+                }
+            }
+            Some(PinAction::Close) if self.text_sel.is_some() => {
+                self.text_sel = None;
+                self.text_dragging = false;
+                ctx.request_repaint_of(self.viewport);
+            }
             Some(PinAction::Save) => shared.post(AppEvent::Pin(self.id, PinRequest::Save)),
             Some(PinAction::Edit) => shared.post(AppEvent::Pin(self.id, PinRequest::Edit)),
             Some(PinAction::Ocr) => shared.post(AppEvent::Pin(self.id, PinRequest::Ocr)),
@@ -670,12 +788,14 @@ impl PinState {
             PinAction::Rotate(clockwise) => {
                 self.image = Arc::new(snip::rotate(&self.image, clockwise));
                 self.discard_prepared();
+                self.reset_ocr();
                 self.base = vec2(self.base.y, self.base.x);
                 self.texture_dirty = true;
             }
             PinAction::Flip(horizontal) => {
                 self.image = Arc::new(snip::flip(&self.image, horizontal));
                 self.discard_prepared();
+                self.reset_ocr();
                 self.texture_dirty = true;
             }
             PinAction::Zoom(percent) => {
@@ -723,6 +843,83 @@ impl PinState {
     fn close(&mut self, ctx: &egui::Context) {
         self.closed = true;
         ctx.request_repaint_of(ViewportId::ROOT);
+    }
+
+    /// 图片变化或关闭时丢弃旧的 OCR 结果与选区。
+    fn reset_ocr(&mut self) {
+        self.ocr_gen = self.ocr_gen.wrapping_add(1);
+        self.ocr = PinOcr::Idle;
+        self.ocr_worker = None;
+        self.text_sel = None;
+        self.text_dragging = false;
+    }
+
+    /// 悬停时在后台启动一次本机 OCR（用于直接拖选文字复制）。
+    fn ensure_ocr(&mut self, ctx: &egui::Context) {
+        if !matches!(self.ocr, PinOcr::Idle) {
+            return;
+        }
+        let gen = self.ocr_gen;
+        let image = self.image.clone();
+        let (sender, receiver) = mpsc::channel();
+        #[cfg(test)]
+        let recognizer = self.ocr_recognizer.unwrap_or(platform::ocr::recognize);
+        #[cfg(not(test))]
+        let recognizer = platform::ocr::recognize;
+        let ctx_clone = ctx.clone();
+        let viewport = self.viewport;
+        let worker = thread::Builder::new()
+            .name("pin-ocr".into())
+            .spawn(move || {
+                let result = recognizer(&image);
+                let _ = sender.send(result);
+                ctx_clone.request_repaint_of(viewport);
+            })
+            .ok();
+        if let Some(worker) = worker {
+            self.ocr_worker = Some(worker);
+            self.ocr = PinOcr::Running { gen, receiver };
+        } else {
+            self.ocr = PinOcr::Failed;
+        }
+    }
+
+    /// 轮询后台 OCR 结果。
+    fn poll_ocr(&mut self, ctx: &egui::Context) {
+        let next = match &self.ocr {
+            PinOcr::Running { gen, receiver } => match receiver.try_recv() {
+                Ok(result) if *gen == self.ocr_gen => Some(match result {
+                    Ok(lines) => PinOcr::Ready(lines),
+                    Err(err) => {
+                        tracing::debug!("贴图内 OCR 识别失败：{err:#}");
+                        PinOcr::Failed
+                    }
+                }),
+                Ok(_) | Err(TryRecvError::Disconnected) => Some(PinOcr::Failed),
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                    None
+                }
+            },
+            _ => None,
+        };
+        if let Some(state) = next {
+            self.ocr = state;
+            self.ocr_worker = None;
+        }
+    }
+
+    /// 当前拖选的文字（非空时返回）。
+    fn selected_text(&self) -> Option<String> {
+        let sel = self.text_sel?;
+        if sel.is_empty() {
+            return None;
+        }
+        let PinOcr::Ready(lines) = &self.ocr else {
+            return None;
+        };
+        let text = ocr::selected_text(lines, sel);
+        (!text.is_empty()).then_some(text)
     }
 
     fn show_tip(&mut self, text: &str) {
@@ -1033,5 +1230,63 @@ mod tests {
         assert!(labels.contains(&"复制".to_string()));
         assert!(labels.contains(&"缩放（200%）".to_string()));
         assert!(labels.contains(&"关闭所有贴图".to_string()));
+    }
+
+    #[test]
+    fn hover_ocr_allows_text_selection_and_copy() {
+        fn fake_ocr(_: &RgbaImage) -> anyhow::Result<Vec<ocr::Line>> {
+            let mut lines = vec![ocr::Line::new(
+                "Hello",
+                Rect::from_min_size(pos2(10.0, 10.0), vec2(80.0, 30.0)),
+            )];
+            ocr::fill_chars(&mut lines);
+            Ok(lines)
+        }
+
+        let mut harness = harness();
+        state(&harness).ocr_recognizer = Some(fake_ocr);
+        harness.hover_at(pos2(30.0, 25.0));
+        harness.step();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !matches!(state(&harness).ocr, PinOcr::Ready(_)) {
+            harness.step();
+            assert!(Instant::now() < deadline, "贴图 OCR 一直没有完成");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // 在文字区域拖选。
+        let from = pos2(12.0, 25.0);
+        let to = pos2(88.0, 25.0);
+        harness.event(Event::PointerButton {
+            pos: from,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        });
+        harness.step();
+        harness.hover_at(to);
+        harness.step();
+        harness.event(Event::PointerButton {
+            pos: to,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        });
+        harness.step();
+        assert!(state(&harness).text_sel.is_some());
+
+        // ⌘C 复制选中文字而不是整张图片。
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::C);
+        harness.step();
+        assert_eq!(
+            harness.state().shared.drain_events(),
+            vec![AppEvent::Pin(7, PinRequest::CopyText("Hello".into()))]
+        );
+
+        // Esc 先清空选区，不关闭贴图。
+        harness.key_press(Key::Escape);
+        harness.step();
+        assert!(state(&harness).text_sel.is_none());
+        assert!(!harness.state().pin.is_closed());
     }
 }
