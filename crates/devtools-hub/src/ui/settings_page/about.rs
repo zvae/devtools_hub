@@ -69,6 +69,19 @@ impl HubApp {
         if ui.link(link).on_hover_text(REPOSITORY).clicked() {
             open = Some(REPOSITORY.to_string());
         }
+        ui.add_space(4.0);
+        centered_line(ui, "diagnostics", 24.0, |ui| {
+            if ui
+                .button("复制诊断信息")
+                .on_hover_text("复制版本、路径、显示器缩放、渲染后端与最近一次截屏记录，便于排查问题")
+                .clicked()
+            {
+                let report = crate::diagnostics::format_report();
+                let snapshot = devtools_clipboard::Snapshot::from_text(&report);
+                self.pasteboard().write(&snapshot);
+                self.shared.post(crate::shared::AppEvent::DiagnosticsCopied);
+            }
+        });
         open
     }
 

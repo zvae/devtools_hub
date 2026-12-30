@@ -20,10 +20,10 @@ use egui::{
     WindowLevel,
 };
 use image::RgbaImage;
-use tray_icon::menu::accelerator::Code;
 
-use super::native_menu::{self, Entry};
+use super::native_menu::Entry;
 use crate::platform::{self, floating};
+pub use crate::platform::snip_host::PinAction;
 use crate::shared::{AppEvent, PinRequest, Shared};
 use crate::snip::{self, ocr};
 
@@ -46,29 +46,6 @@ const FRAME_TRUST: Duration = Duration::from_millis(400);
 const TIP_DURATION: Duration = Duration::from_millis(1100);
 /// 鼠标悬停静止多久后触发后台 OCR（避免刚贴出来或快速拖动 / 缩放时抢占 CPU）。
 const OCR_HOVER_DELAY: Duration = Duration::from_millis(250);
-
-/// 右键菜单和快捷键对应的操作。
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum PinAction {
-    Copy,
-    Save,
-    /// 旋转 90 度，true 为顺时针。
-    Rotate(bool),
-    /// 翻转，true 为水平翻转。
-    Flip(bool),
-    /// 缩放到指定百分比。
-    Zoom(u16),
-    /// 不透明度（百分比）。
-    Opacity(u8),
-    ToggleTopmost,
-    ToggleShadow,
-    /// 编辑标注（由主界面打开截屏遮罩）。
-    Edit,
-    /// 提取文字（由主界面识别，结果显示在主窗口里）。
-    Ocr,
-    Close,
-    CloseAll,
-}
 
 /// 一张贴图。
 pub struct Pin {
@@ -325,77 +302,13 @@ impl Pin {
         let state = self.state.lock().unwrap();
         let zoom = (state.zoom * 100.0).round() as u16;
         let opacity = (state.opacity * 100.0).round() as u8;
-        let mut entries = vec![
-            Entry::shortcut("编辑标注", native_menu::NONE, Code::Space, PinAction::Edit),
-            Entry::Separator,
-            Entry::shortcut("复制", native_menu::COMMAND, Code::KeyC, PinAction::Copy),
-            Entry::shortcut("保存…", native_menu::COMMAND, Code::KeyS, PinAction::Save),
-            Entry::shortcut("提取文字", native_menu::COMMAND, Code::KeyE, PinAction::Ocr),
-            Entry::Separator,
-            Entry::Submenu {
-                label: "旋转与翻转".into(),
-                entries: vec![
-                    Entry::shortcut(
-                        "顺时针旋转 90°",
-                        native_menu::NONE,
-                        Code::KeyR,
-                        PinAction::Rotate(true),
-                    ),
-                    Entry::shortcut(
-                        "逆时针旋转 90°",
-                        native_menu::SHIFT,
-                        Code::KeyR,
-                        PinAction::Rotate(false),
-                    ),
-                    Entry::Separator,
-                    Entry::item("水平翻转", PinAction::Flip(true)),
-                    Entry::item("垂直翻转", PinAction::Flip(false)),
-                ],
-            },
-            Entry::Submenu {
-                label: format!("缩放（{zoom}%）"),
-                entries: [25, 50, 75, 100, 150, 200, 300]
-                    .into_iter()
-                    .map(|percent| Entry::Check {
-                        label: format!("{percent}%"),
-                        checked: percent == zoom,
-                        action: PinAction::Zoom(percent),
-                    })
-                    .collect(),
-            },
-        ];
-        if floating::OPACITY_SUPPORTED {
-            entries.push(Entry::Submenu {
-                label: format!("不透明度（{opacity}%）"),
-                entries: [100, 90, 80, 70, 50, 30]
-                    .into_iter()
-                    .map(|percent| Entry::Check {
-                        label: format!("{percent}%"),
-                        checked: percent == opacity,
-                        action: PinAction::Opacity(percent),
-                    })
-                    .collect(),
-            });
-        }
-        entries.push(Entry::Separator);
-        entries.push(Entry::Check {
-            label: "置顶".into(),
-            checked: state.topmost,
-            action: PinAction::ToggleTopmost,
-        });
-        if cfg!(target_os = "macos") {
-            entries.push(Entry::Check {
-                label: "阴影".into(),
-                checked: state.shadow,
-                action: PinAction::ToggleShadow,
-            });
-        }
-        entries.extend([
-            Entry::Separator,
-            Entry::shortcut("关闭", native_menu::NONE, Code::Escape, PinAction::Close),
-            Entry::item("关闭所有贴图", PinAction::CloseAll),
-        ]);
-        entries
+        crate::platform::snip_host::pin_menu_entries(
+            zoom,
+            opacity,
+            state.topmost,
+            state.shadow,
+            floating::OPACITY_SUPPORTED,
+        )
     }
 }
 

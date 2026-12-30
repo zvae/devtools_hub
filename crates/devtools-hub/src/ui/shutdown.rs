@@ -138,12 +138,14 @@ mod tests {
             });
         app.search = Some(Arc::new(std::sync::Mutex::new(search)));
         app.search_open = true;
-        app.pins.push(super::super::pin::Pin::new(
-            9001,
-            image::RgbaImage::new(8, 8),
-            egui::vec2(8.0, 8.0),
-            1.0,
-            egui::Pos2::ZERO,
+        app.pins.push(super::super::screenshot::PinEntry::Egui(
+            super::super::pin::Pin::new(
+                9001,
+                image::RgbaImage::new(8, 8),
+                egui::vec2(8.0, 8.0),
+                1.0,
+                egui::Pos2::ZERO,
+            ),
         ));
         let stopped = Arc::new(AtomicBool::new(false));
         let worker_stopped = stopped.clone();

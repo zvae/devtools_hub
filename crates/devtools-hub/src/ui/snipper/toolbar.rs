@@ -9,8 +9,8 @@
 //! 与 Snipaste 一样是浅色的圆角条，只有图标，鼠标悬停时显示名称和快捷键。
 
 use egui::{
-    pos2, vec2, Color32, CornerRadius, Id, Painter, Pos2, Rect, Sense, Shadow, Stroke, StrokeKind,
-    Ui, Vec2,
+    pos2, vec2, Color32, CornerRadius, FontId, Id, LayerId, Order, Painter, Pos2, Rect, Sense,
+    Shadow, Stroke, StrokeKind, Ui, Vec2,
 };
 
 use super::Output;
@@ -32,12 +32,18 @@ const SWATCH: f32 = 22.0;
 /// 工具栏与选区、两个工具栏之间的间距。
 const GAP: f32 = 6.0;
 
+/// 浅色圆角工具栏配色，Tooltip 与工具栏保持同一套浅色轻量浮层风格。
 const BAR_FILL: Color32 = Color32::from_rgb(250, 250, 250);
 const BAR_STROKE: Color32 = Color32::from_rgb(208, 208, 210);
 const ICON: Color32 = Color32::from_rgb(58, 58, 62);
 const ICON_DISABLED: Color32 = Color32::from_rgb(188, 188, 192);
 const HOVER: Color32 = Color32::from_rgb(232, 232, 236);
 const ACCENT: Color32 = Color32::from_rgb(0x30, 0x7b, 0xf6);
+const TIP_FILL: Color32 = Color32::from_rgb(252, 252, 253);
+const TIP_STROKE: Color32 = Color32::from_black_alpha(28);
+const TIP_TEXT: Color32 = Color32::from_rgb(44, 44, 48);
+const TIP_RADIUS: f32 = 5.0;
+const TIP_GAP: f32 = 6.0;
 
 /// 点击工具栏得到的操作。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -291,6 +297,10 @@ pub(super) fn layout(selection: Rect, screen: Rect, tool: Option<Tool>, mode: Mo
 /// 绘制工具栏，返回点击的操作。
 pub(super) fn show(ui: &Ui, painter: &Painter, bars: &Bars, state: &BarState) -> Option<BarAction> {
     let mut action = None;
+    let mut tip: Option<(Rect, Rect, bool, String)> = None;
+    let props_below_main = bars
+        .props
+        .is_some_and(|props| props.top() >= bars.main.bottom() - 0.5);
     paint_bar(painter, bars.main);
     let mut x = bars.main.left() + PAD;
     for (index, item) in items(state.mode).iter().enumerate() {
@@ -331,7 +341,7 @@ pub(super) fn show(ui: &Ui, painter: &Painter, bars: &Bars, state: &BarState) ->
                 if state.redacting {
                     "正在检测敏感信息…".to_owned()
                 } else {
-                    "一键自动打码（邮箱、手机、IP、密钥、JWT 等）".to_owned()
+                    "自动打码（邮箱/手机/IP/密钥）".to_owned()
                 },
                 !state.redacting,
                 state.redacting,
@@ -340,9 +350,9 @@ pub(super) fn show(ui: &Ui, painter: &Painter, bars: &Bars, state: &BarState) ->
             Item::Scroll => (
                 Icon::ScrollCapture,
                 if state.can_scroll {
-                    "长截图（滚动截图）".to_owned()
+                    "长截图".to_owned()
                 } else {
-                    "长截图（有标注或选区太小时不可用）".to_owned()
+                    "长截图（有标注或选区太小）".to_owned()
                 },
                 state.can_scroll,
                 false,
@@ -357,16 +367,20 @@ pub(super) fn show(ui: &Ui, painter: &Painter, bars: &Bars, state: &BarState) ->
             ),
             Item::Separator => unreachable!(),
         };
-        if button(
+        let (clicked, hovered) = button(
             ui,
             painter,
             rect,
             ("snip-bar", index),
             icon,
-            &hint,
             enabled,
             selected,
-        ) {
+        );
+        if hovered {
+            // 主工具栏下方紧跟着属性栏时，提示放到主工具栏上方，避免盖住属性栏。
+            tip = Some((rect, bars.main, !props_below_main, hint));
+        }
+        if clicked {
             action = Some(clicked_action);
         }
     }
@@ -391,7 +405,12 @@ pub(super) fn show(ui: &Ui, painter: &Painter, bars: &Bars, state: &BarState) ->
                         (Icon::Rectangle, "矩形")
                     };
                     let selected = state.style.ellipse == ellipse;
-                    if button(ui, painter, button_rect, id, icon, hint, true, selected) {
+                    let (clicked, hovered) =
+                        button(ui, painter, button_rect, id, icon, true, selected);
+                    if hovered {
+                        tip = Some((button_rect, rect, props_below_main, hint.to_owned()));
+                    }
+                    if clicked {
                         action = Some(BarAction::Ellipse(ellipse));
                     }
                 }
@@ -400,12 +419,17 @@ pub(super) fn show(ui: &Ui, painter: &Painter, bars: &Bars, state: &BarState) ->
                         Rect::from_min_size(pos2(x, rect.top() + PAD), Vec2::splat(BUTTON));
                     x += BUTTON;
                     let (icon, hint) = if blur {
-                        (Icon::Blur, "模糊（框选区域）")
+                        (Icon::Blur, "模糊（框选）")
                     } else {
                         (Icon::Mosaic, "马赛克（画笔）")
                     };
                     let selected = state.style.blur == blur;
-                    if button(ui, painter, button_rect, id, icon, hint, true, selected) {
+                    let (clicked, hovered) =
+                        button(ui, painter, button_rect, id, icon, true, selected);
+                    if hovered {
+                        tip = Some((button_rect, rect, props_below_main, hint.to_owned()));
+                    }
+                    if clicked {
                         action = Some(BarAction::Blur(blur));
                     }
                 }
@@ -413,7 +437,12 @@ pub(super) fn show(ui: &Ui, painter: &Painter, bars: &Bars, state: &BarState) ->
                     let button_rect =
                         Rect::from_min_size(pos2(x, rect.top() + PAD), Vec2::splat(BUTTON));
                     x += BUTTON;
-                    if size_button(ui, painter, button_rect, id, tool, size, state.style.size) {
+                    let (clicked, hovered, hint) =
+                        size_button(ui, painter, button_rect, id, tool, size, state.style.size);
+                    if hovered {
+                        tip = Some((button_rect, rect, props_below_main, hint.to_owned()));
+                    }
+                    if clicked {
                         action = Some(BarAction::Size(size));
                     }
                 }
@@ -429,6 +458,9 @@ pub(super) fn show(ui: &Ui, painter: &Painter, bars: &Bars, state: &BarState) ->
                 }
             }
         }
+    }
+    if let Some((button_rect, bar_rect, prefer_below, text)) = tip {
+        paint_tooltip(ui.ctx(), button_rect, bar_rect, prefer_below, &text);
     }
     action
 }
@@ -507,7 +539,7 @@ fn separator(painter: &Painter, x: f32, bar: Rect) {
     );
 }
 
-/// 图标按钮，返回是否被点击（不可用时不响应）。
+/// 图标按钮，返回 `(是否被点击, 是否悬停)`（不可用时不响应点击）。
 #[allow(clippy::too_many_arguments)]
 fn button(
     ui: &Ui,
@@ -515,16 +547,15 @@ fn button(
     rect: Rect,
     id: impl std::hash::Hash + std::fmt::Debug,
     icon: Icon,
-    hint: &str,
     enabled: bool,
     selected: bool,
-) -> bool {
+) -> (bool, bool) {
     let sense = if enabled {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let response = ui.interact(rect, Id::new(id), sense).on_hover_text(hint);
+    let response = ui.interact(rect, Id::new(id), sense);
     let inner = rect.shrink(2.0);
     if selected {
         painter.rect_filled(inner, 5.0, ACCENT.gamma_multiply(0.16));
@@ -539,10 +570,10 @@ fn button(
         ICON
     };
     icons::paint_centered(painter, rect, 17.0, icon, color);
-    enabled && response.clicked()
+    (enabled && response.clicked(), response.hovered())
 }
 
-/// 粗细按钮：圆点的大小表示档位。
+/// 粗细按钮：圆点的大小表示档位。返回 `(是否被点击, 是否悬停, 提示文案)`。
 fn size_button(
     ui: &Ui,
     painter: &Painter,
@@ -551,7 +582,7 @@ fn size_button(
     tool: Tool,
     size: Size,
     current: Size,
-) -> bool {
+) -> (bool, bool, &'static str) {
     let hint = match (tool, size) {
         (Tool::Text, Size::Small) => "小号字",
         (Tool::Text, Size::Medium) => "中号字",
@@ -563,9 +594,7 @@ fn size_button(
         (_, Size::Medium) => "中",
         (_, Size::Large) => "粗",
     };
-    let response = ui
-        .interact(rect, Id::new(id), Sense::click())
-        .on_hover_text(hint);
+    let response = ui.interact(rect, Id::new(id), Sense::click());
     let selected = size == current;
     if selected {
         painter.rect_filled(rect.shrink(2.0), 5.0, ACCENT.gamma_multiply(0.16));
@@ -579,7 +608,66 @@ fn size_button(
     };
     let color = if selected { ACCENT } else { ICON };
     painter.circle_filled(rect.center(), radius, color);
-    response.clicked()
+    (response.clicked(), response.hovered(), hint)
+}
+
+/// 轻量浅色工具栏提示浮层：与工具栏同色系，细淡描边与柔和阴影，避免黑底白框的割裂感。
+fn paint_tooltip(
+    ctx: &egui::Context,
+    button_rect: Rect,
+    bar_rect: Rect,
+    prefer_below: bool,
+    text: &str,
+) {
+    let screen = ctx.viewport_rect();
+    let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("snip-bar-tooltip")));
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(11.5), TIP_TEXT);
+    let size = galley.size() + vec2(14.0, 7.0);
+    let rect = tooltip_rect(button_rect, bar_rect, screen, size, prefer_below);
+    let radius = CornerRadius::same(TIP_RADIUS as u8);
+    painter.add(
+        Shadow {
+            offset: [0, 2],
+            blur: 8,
+            spread: 0,
+            color: Color32::from_black_alpha(34),
+        }
+        .as_shape(rect, radius),
+    );
+    painter.rect(
+        rect,
+        radius,
+        TIP_FILL,
+        Stroke::new(1.0, TIP_STROKE),
+        StrokeKind::Inside,
+    );
+    painter.galley(rect.center() - galley.size() / 2.0, galley, TIP_TEXT);
+}
+
+fn tooltip_rect(
+    button_rect: Rect,
+    bar_rect: Rect,
+    screen: Rect,
+    size: Vec2,
+    prefer_below: bool,
+) -> Rect {
+    let margin = 6.0;
+    let below = bar_rect.bottom() + TIP_GAP;
+    let above = bar_rect.top() - TIP_GAP - size.y;
+    let y = if prefer_below {
+        if below + size.y <= screen.bottom() - margin || above < screen.top() + margin {
+            below
+        } else {
+            above
+        }
+    } else if above >= screen.top() + margin || below + size.y > screen.bottom() - margin {
+        above
+    } else {
+        below
+    };
+    let max_x = (screen.right() - margin - size.x).max(screen.left() + margin);
+    let x = (button_rect.center().x - size.x / 2.0).clamp(screen.left() + margin, max_x);
+    Rect::from_min_size(pos2(x, y), size)
 }
 
 /// 色块：选中的颜色外面加一圈强调色。
@@ -641,5 +729,24 @@ mod tests {
         let scroll = layout(selection, screen, None, Mode::Scroll);
         assert_eq!(scroll.main.width(), BUTTON * 5.0 + SEPARATOR + PAD * 2.0);
         assert_eq!(scroll.main.right(), selection.right());
+    }
+
+    #[test]
+    fn tooltip_keeps_gap_and_stays_inside_screen() {
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0));
+        let bar = Rect::from_min_size(pos2(100.0, 100.0), vec2(200.0, 38.0));
+        let btn = Rect::from_min_size(pos2(104.0, 104.0), vec2(30.0, 30.0));
+        let below = tooltip_rect(btn, bar, screen, vec2(48.0, 24.0), true);
+        assert_eq!(below.top(), bar.bottom() + TIP_GAP);
+        let above = tooltip_rect(btn, bar, screen, vec2(48.0, 24.0), false);
+        assert_eq!(above.bottom(), bar.top() - TIP_GAP);
+        // 靠右越界时钳回屏幕内。
+        let right_btn = Rect::from_min_size(pos2(370.0, 104.0), vec2(30.0, 30.0));
+        let clamped = tooltip_rect(right_btn, bar, screen, vec2(90.0, 24.0), true);
+        assert!(clamped.right() <= screen.right() - 6.0);
+        // 下方放不下时自动翻到上方。
+        let bottom_bar = Rect::from_min_size(pos2(100.0, 160.0), vec2(200.0, 38.0));
+        let flipped = tooltip_rect(btn, bottom_bar, screen, vec2(48.0, 24.0), true);
+        assert_eq!(flipped.bottom(), bottom_bar.top() - TIP_GAP);
     }
 }

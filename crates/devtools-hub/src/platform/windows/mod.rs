@@ -18,6 +18,7 @@ pub mod mouse;
 pub mod ocr;
 pub mod panel;
 pub mod pasteboard;
+pub mod pin_native;
 mod resize;
 pub mod screen;
 mod scroll_mask;

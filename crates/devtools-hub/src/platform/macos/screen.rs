@@ -46,6 +46,8 @@ unsafe extern "C" {
     fn CGDisplayModeGetPixelWidth(mode: CFTypeRef) -> usize;
     fn CGDisplayModeGetWidth(mode: CFTypeRef) -> usize;
     fn CGDisplayModeRelease(mode: CFTypeRef);
+    fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
+    fn CGDisplayIsMain(display: u32) -> bool;
     fn CGDisplayCreateImageForRect(display: u32, rect: CGRect) -> CFTypeRef;
     fn CGImageCreateCopyWithColorSpace(image: CFTypeRef, space: CFTypeRef) -> CFTypeRef;
     fn CGImageGetWidth(image: CFTypeRef) -> usize;
@@ -333,6 +335,55 @@ unsafe fn number_i32(dict: CFTypeRef, key: CFTypeRef) -> Option<i32> {
             (&mut out as *mut i32).cast(),
         ))
     .then_some(out)
+}
+
+/// 诊断信息：操作系统版本。
+pub fn os_version() -> String {
+    let out = std::process::Command::new("sw_vers")
+        .arg("-productVersion")
+        .output();
+    match out {
+        Ok(output) if output.status.success() => {
+            format!("macOS {}", String::from_utf8_lossy(&output.stdout).trim())
+        }
+        _ => "macOS (未知版本)".to_string(),
+    }
+}
+
+/// 诊断信息：进程 DPI 感知模式。
+pub fn dpi_awareness() -> String {
+    "macOS Retina 点坐标系（AppKit/CoreGraphics）".to_string()
+}
+
+/// 诊断信息：当前所有活动显示器。
+pub fn displays_info() -> Vec<crate::diagnostics::DisplayInfo> {
+    let mut ids = [0u32; 16];
+    let mut count = 0u32;
+    // SAFETY: ids 容量为 16。
+    let err = unsafe { CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count) };
+    if err != 0 || count == 0 {
+        return Vec::new();
+    }
+    ids[..count as usize]
+        .iter()
+        .map(|&id| {
+            let d = display(id);
+            let is_main = unsafe { CGDisplayIsMain(id) };
+            let name = if is_main {
+                format!("Display {id} (主屏)")
+            } else {
+                format!("Display {id}")
+            };
+            crate::diagnostics::DisplayInfo {
+                name,
+                frame: d.frame,
+                work_area: None,
+                scale: d.scale,
+                dpi: None,
+                color_info: None,
+            }
+        })
+        .collect()
 }
 
 /// 读取字典中的浮点值。

@@ -4,7 +4,7 @@ use egui::{RichText, Sense, Ui, Vec2};
 
 use super::rows::{divider, hint, hint_text, row, switch_row};
 use crate::hotkey::HotkeyAction;
-use crate::platform::{floating, keyboard, login_item, panel::Placement, screen};
+use crate::platform::{keyboard, login_item, panel::Placement, screen};
 use crate::settings::{Retention, Settings, POLL_INTERVALS};
 use crate::ui::icons::{self, Icon};
 use crate::ui::style::Palette;
@@ -101,7 +101,7 @@ impl HubApp {
         );
         divider(ui, palette);
         self.shortcut_link(ui, palette, settings, HotkeyAction::Pin);
-        let opacity = if floating::OPACITY_SUPPORTED {
+        let opacity = if crate::platform::snip_host::pin_opacity_supported() {
             format!("，{}+滚轮调整不透明度", keys::COMMAND)
         } else {
             String::new()

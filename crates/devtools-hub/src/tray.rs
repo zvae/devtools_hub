@@ -89,6 +89,12 @@ impl Tray {
         );
         let settings = MenuItem::with_id("settings", "设置…", true, None);
         let data = MenuItem::with_id("data", "打开数据目录", true, None);
+        let version = MenuItem::with_id(
+            "version",
+            format!("版本 {}", crate::update::CURRENT_VERSION),
+            false,
+            None,
+        );
         let quit = MenuItem::with_id("quit", "退出 DevTools Hub", true, None);
         // 发现新版本时才插入菜单。
         let update = MenuItem::with_id("update", "发现新版本", true, None);
@@ -105,6 +111,7 @@ impl Tray {
             &PredefinedMenuItem::separator(),
             &settings,
             &data,
+            &version,
             &PredefinedMenuItem::separator(),
             &quit,
         ])?;
@@ -172,7 +179,10 @@ impl Tray {
             .with_menu(Box::new(menu.clone()))
             .with_menu_on_left_click(false)
             .with_menu_on_right_click(true)
-            .with_tooltip("DevTools Hub 剪贴板历史");
+            .with_tooltip(format!(
+                "DevTools Hub {}（剪贴板历史）",
+                crate::update::CURRENT_VERSION
+            ));
         // macOS 菜单栏图标高 22pt，按 2 倍像素提供；Windows 按系统 DPI 下的小图标尺寸提供。
         #[cfg(target_os = "macos")]
         let size = 44;

@@ -169,6 +169,7 @@ fn overlay_window_rect(
 unsafe fn place_overlay(hwnd: HWND, frame: [f64; 4], flags: u32) {
     let target = frame.map(|v| v.round() as i32);
     let [x, y, width, height] = target;
+    let mut corrected = false;
     SetWindowPos(hwnd, HWND_TOPMOST, x, y, width, height, flags);
     for attempt in 0..3 {
         let mut window: RECT = zeroed();
@@ -181,8 +182,19 @@ unsafe fn place_overlay(hwnd: HWND, frame: [f64; 4], flags: u32) {
             return;
         }
         let Some([nx, ny, nw, nh]) = overlay_window_rect(target, window, client, origin) else {
+            crate::diagnostics::record_snip_overlay(
+                target,
+                [
+                    origin.x,
+                    origin.y,
+                    client.right - client.left,
+                    client.bottom - client.top,
+                ],
+                corrected,
+            );
             return;
         };
+        corrected = true;
         tracing::debug!(
             ?hwnd,
             attempt,
@@ -211,6 +223,7 @@ unsafe fn place_overlay(hwnd: HWND, frame: [f64; 4], flags: u32) {
             client.right - client.left,
             client.bottom - client.top,
         ];
+        crate::diagnostics::record_snip_overlay(target, actual, corrected);
         if actual != target {
             tracing::warn!(?hwnd, ?target, ?actual, "截屏遮罩：多次修正后客户区仍未对齐目标显示器");
         }

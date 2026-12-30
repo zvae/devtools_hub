@@ -17,16 +17,117 @@ use super::pin::{Pin, PinAction};
 use super::snipper::{self, Outcome, Snipper};
 use super::HubApp;
 use crate::controller;
-use crate::platform::{self, floating, panel as native_panel, screen};
+use crate::platform::snip_host::{self, BackendKind, PinCreate, ScreenRect};
+use crate::platform::{self, floating, panel as native_panel, pin_native, screen};
 use crate::shared::{AppEvent, PinRequest};
 use crate::snip::{self, Capture};
+
+/// 贴图窗口后端包装：在 `egui` 延迟视口与平台原生窗口之间切换。
+pub(super) enum PinEntry {
+    Egui(Pin),
+    Native(pin_native::NativePin),
+}
+
+impl PinEntry {
+    pub(super) fn id(&self) -> u64 {
+        match self {
+            PinEntry::Egui(p) => p.id,
+            PinEntry::Native(p) => p.id,
+        }
+    }
+
+    pub(super) fn is_closed(&self) -> bool {
+        match self {
+            PinEntry::Egui(p) => p.is_closed(),
+            PinEntry::Native(p) => p.is_closed(),
+        }
+    }
+
+    pub(super) fn image(&self) -> Arc<RgbaImage> {
+        match self {
+            PinEntry::Egui(p) => p.image(),
+            PinEntry::Native(p) => p.image(),
+        }
+    }
+
+    pub(super) fn screen_rect(&self) -> Option<ScreenRect> {
+        match self {
+            PinEntry::Egui(p) => {
+                let rect = p.screen_rect()?;
+                let scale = screen::cursor()
+                    .map_or(1.0, |(_, d)| d.scale);
+                Some(ScreenRect::from_approx_logical(rect, scale))
+            }
+            PinEntry::Native(p) => p.screen_rect(),
+        }
+    }
+
+    pub(super) fn replace_image(&self, ctx: &egui::Context, image: RgbaImage, size: [f64; 2]) {
+        match self {
+            PinEntry::Egui(p) => {
+                let scale = screen::cursor().map_or(1.0, |(_, d)| d.scale);
+                let logical = if cfg!(windows) {
+                    Vec2::new(
+                        (size[0] / f64::from(scale.max(0.25))) as f32,
+                        (size[1] / f64::from(scale.max(0.25))) as f32,
+                    )
+                } else {
+                    Vec2::new(size[0] as f32, size[1] as f32)
+                };
+                p.replace_image(ctx, image, logical);
+            }
+            PinEntry::Native(p) => p.replace_image(image, size),
+        }
+    }
+
+    pub(super) fn tip(&self, ctx: &egui::Context, text: &str) {
+        match self {
+            PinEntry::Egui(p) => p.tip(ctx, text),
+            PinEntry::Native(p) => p.tip(ctx, text),
+        }
+    }
+
+    pub(super) fn apply(&self, ctx: &egui::Context, action: PinAction) {
+        match self {
+            PinEntry::Egui(p) => p.apply(ctx, action),
+            PinEntry::Native(p) => p.apply(action),
+        }
+    }
+
+    pub(super) fn show(&self, ctx: &egui::Context, shared: &Arc<crate::shared::Shared>) {
+        match self {
+            PinEntry::Egui(p) => p.show(ctx, shared),
+            PinEntry::Native(p) => p.tick(ctx),
+        }
+    }
+
+    pub(super) fn release(&self) {
+        if let PinEntry::Egui(p) = self {
+            floating::release_pin(&p.title());
+        }
+    }
+
+    pub(super) fn shutdown(&self, ctx: &egui::Context) -> Option<std::thread::JoinHandle<()>> {
+        match self {
+            PinEntry::Egui(p) => {
+                let worker = p.shutdown(ctx);
+                floating::release_pin(&p.title());
+                worker
+            }
+            PinEntry::Native(p) => {
+                p.shutdown();
+                None
+            }
+        }
+    }
+}
 
 /// 编辑贴图的请求：截屏完成后用它打开编辑（贴图的图片和窗口位置）。
 pub(super) struct PinEdit {
     pin: u64,
     image: Arc<RgbaImage>,
-    /// 贴图窗口在桌面上的位置（逻辑坐标）。
-    rect: Rect,
+    /// 贴图窗口在桌面上的位置（平台原生全局坐标）。
+    frame: ScreenRect,
 }
 
 /// 截屏结束后遮罩至少停留多久。
@@ -79,8 +180,9 @@ impl HubApp {
             if let Some(worker) = pin.shutdown(&self.ctx) {
                 self.shared.shutdown.track(worker);
             }
-            floating::release_pin(&pin.title());
         }
+        #[cfg(windows)]
+        pin_native::shutdown_thread();
         self.pins.clear();
         self.pin_menu = None;
     }
@@ -109,7 +211,7 @@ impl HubApp {
         };
         if let Some(edit) = &edit {
             // 截的是鼠标所在的显示器，贴图要在这个显示器上（用菜单或空格编辑时鼠标一般就在贴图上）。
-            if !display.logical.contains(edit.rect.center()) {
+            if !ScreenRect::from_array(display.frame).contains(edit.frame.center()) {
                 tracing::debug!("贴图不在鼠标所在的显示器上，不编辑");
                 screen::beep();
                 return;
@@ -156,9 +258,15 @@ impl HubApp {
         let edit = self.pending_edit.take();
         match result {
             Ok((capture, cursor)) => {
+                crate::diagnostics::record_snip_capture(
+                    capture.display.frame,
+                    [capture.image.width(), capture.image.height()],
+                    capture.display.scale,
+                );
                 self.snip = Some(match edit {
                     Some(edit) => {
-                        Snipper::edit_pin(capture, cursor, edit.pin, edit.image, edit.rect)
+                        let rect = edit.frame.to_egui_rect_in(&capture.display);
+                        Snipper::edit_pin(capture, cursor, edit.pin, edit.image, rect)
                     }
                     None => Snipper::new(capture, cursor),
                 });
@@ -338,7 +446,7 @@ impl HubApp {
 
     /// 把编辑后的图片写回贴图（按贴图现在在屏幕上的大小显示）。
     fn update_pin(&mut self, pin: Option<u64>, image: &RgbaImage) {
-        let Some(pin) = pin.and_then(|id| self.pins.iter().find(|pin| pin.id == id)) else {
+        let Some(pin) = pin.and_then(|id| self.pins.iter().find(|pin| pin.id() == id)) else {
             return;
         };
         if let Some(rect) = pin.screen_rect() {
@@ -376,19 +484,42 @@ impl HubApp {
         self.create_pin(image, base, fit, min);
     }
 
-    /// 创建贴图窗口。
+    /// 创建贴图窗口（按 `DEVTOOLS_HUB_PIN_BACKEND` 选择原生或 `egui` 后端）。
     fn create_pin(&mut self, image: RgbaImage, base: Vec2, zoom: f32, top_left: Pos2) {
         let id = self.next_pin_id;
         self.next_pin_id += 1;
+        let scale = screen::cursor().map_or(1.0, |(_, d)| d.scale);
+        let size = (base * zoom).round().max(Vec2::splat(16.0));
         tracing::info!(
-            "贴图 #{id}：{}×{} 像素，位置 {top_left:?}，大小 {base:?} × {zoom:.2}",
+            "贴图 #{id}（{}）：{}×{} 像素，位置 {top_left:?}，大小 {base:?} × {zoom:.2}",
+            snip_host::pin_backend().label(),
             image.width(),
             image.height()
         );
         let max_side = self.ctx.input(|i| i.max_texture_side);
-        self.pins.push(Pin::new_in_background(
+        if snip_host::pin_backend() == BackendKind::Native {
+            let logical = Rect::from_min_size(top_left, size);
+            let frame = ScreenRect::from_approx_logical(logical, scale);
+            let base_native = ScreenRect::from_approx_logical(Rect::from_min_size(Pos2::ZERO, base), scale);
+            let spec = PinCreate {
+                id,
+                image,
+                frame,
+                base_size: base_native.size(),
+                zoom,
+                scale,
+                max_texture_side: max_side,
+            };
+            if let Some(native) = pin_native::NativePin::new(spec, self.shared.clone()) {
+                self.pins.push(PinEntry::Native(native));
+                return;
+            }
+            tracing::warn!("原生贴图创建失败，忽略本次请求");
+            return;
+        }
+        self.pins.push(PinEntry::Egui(Pin::new_in_background(
             id, image, base, zoom, top_left, max_side,
-        ));
+        )));
         self.request_ui_pass();
     }
 
@@ -397,12 +528,12 @@ impl HubApp {
         self.pins.retain(|pin| {
             let closed = pin.is_closed();
             if closed {
-                floating::release_pin(&pin.title());
+                pin.release();
             }
             !closed
         });
         if let Some((id, _)) = &self.pin_menu {
-            if !self.pins.iter().any(|pin| pin.id == *id) {
+            if !self.pins.iter().any(|pin| pin.id() == *id) {
                 self.pin_menu = None;
             }
         }
@@ -435,17 +566,33 @@ impl HubApp {
         }
     }
 
-    /// 在贴图上弹出右键菜单。macOS 上选中的菜单项随后经 `MenuCommand` 送来，Windows 上直接返回。
+    /// 在贴图上弹出右键菜单。macOS 上选中的菜单项随后经 `MenuCommand` 送来，Windows 上直接返回或交由贴图线程弹出。
     fn pin_menu(&mut self, id: u64) {
-        let Some(pin) = self.pins.iter().find(|pin| pin.id == id) else {
+        let Some(pin) = self.pins.iter().find(|pin| pin.id() == id) else {
             return;
         };
-        let entries = pin.menu_entries();
-        let title = pin.title();
-        if let Some((menu, chosen)) = NativeMenu::popup_in(entries, &self.ctx, &title) {
-            self.pin_menu = Some((id, menu));
-            if let Some(chosen) = chosen {
-                self.pin_menu_command(&chosen);
+        match pin {
+            PinEntry::Egui(pin) => {
+                let entries = pin.menu_entries();
+                let title = pin.title();
+                if let Some((menu, chosen)) = NativeMenu::popup_in(entries, &self.ctx, &title) {
+                    self.pin_menu = Some((id, menu));
+                    if let Some(chosen) = chosen {
+                        self.pin_menu_command(&chosen);
+                    }
+                }
+            }
+            PinEntry::Native(native) => {
+                let entries = native.menu_entries();
+                #[cfg(target_os = "macos")]
+                if let Some(menu) = NativeMenu::popup_with(entries, |m| native.popup_menu(m)) {
+                    self.pin_menu = Some((id, menu));
+                }
+                #[cfg(windows)]
+                {
+                    let (nodes, colors, actions) = NativeMenu::prepare_drawn(entries, &self.ctx);
+                    native.popup_menu_async(nodes, colors, actions);
+                }
             }
         }
     }
@@ -467,7 +614,7 @@ impl HubApp {
 
     /// 执行贴图的操作：复制、保存、关闭全部在这里处理，其余交给贴图自己。
     fn pin_action(&mut self, id: u64, action: PinAction) {
-        let Some(index) = self.pins.iter().position(|pin| pin.id == id) else {
+        let Some(index) = self.pins.iter().position(|pin| pin.id() == id) else {
             return;
         };
         match action {
@@ -480,7 +627,7 @@ impl HubApp {
                 let image = self.pins[index].image();
                 if self.save_image(&image, true) {
                     // 保存对话框期间贴图可能已被关闭，重新查找。
-                    if let Some(pin) = self.pins.iter().find(|pin| pin.id == id) {
+                    if let Some(pin) = self.pins.iter().find(|pin| pin.id() == id) {
                         pin.tip(&self.ctx, "已保存");
                     }
                 }
@@ -492,11 +639,11 @@ impl HubApp {
             }
             PinAction::Edit => {
                 let pin = &self.pins[index];
-                if let Some(rect) = pin.screen_rect() {
+                if let Some(frame) = pin.screen_rect() {
                     let edit = PinEdit {
                         pin: id,
                         image: pin.image(),
-                        rect,
+                        frame,
                     };
                     self.begin_capture(Some(edit));
                 }

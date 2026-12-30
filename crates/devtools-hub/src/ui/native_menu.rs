@@ -153,6 +153,32 @@ impl<A> NativeMenu<A> {
         let index = self.actions.iter().position(|(item, _)| item == id)?;
         Some(self.actions.swap_remove(index).1)
     }
+
+    /// macOS：构造原生 `NSMenu` 并交给调用方在指定视图上弹出（例如原生 `NSPanel` 贴图）。
+    #[cfg(not(windows))]
+    pub fn popup_with(
+        entries: Vec<Entry<A>>,
+        show: impl FnOnce(&tray_icon::menu::Menu) -> bool,
+    ) -> Option<Self> {
+        let mut actions = Vec::new();
+        let menu = nsmenu::build(entries, &mut actions)
+            .inspect_err(|err| tracing::warn!("创建右键菜单失败：{err:#}"))
+            .ok()?;
+        show(&menu);
+        Some(Self {
+            _menu: menu,
+            actions,
+        })
+    }
+
+    /// Windows：准备自绘菜单的数据，交给贴图所在 Win32 线程调用 `menu::popup_owned`。
+    #[cfg(windows)]
+    pub fn prepare_drawn(entries: Vec<Entry<A>>, ctx: &egui::Context) -> (Vec<Node>, Colors, Vec<A>) {
+        let mut paired = Vec::new();
+        let nodes = drawn_nodes(entries, &mut paired);
+        let actions = paired.into_iter().map(|(_, action)| action).collect();
+        (nodes, drawn_colors(ctx), actions)
+    }
 }
 
 /// 菜单项 id 都带这个前缀，与托盘菜单的 id 区分开。

@@ -6,6 +6,7 @@
 //! Windows 另有自绘的右键菜单 `menu`，排布与绘制在与平台无关的 `drawn_menu` 里。
 
 pub mod drawn_menu;
+pub mod snip_host;
 #[cfg(target_os = "macos")]
 mod macos;
 /// 图片缩略图（与平台无关：`image` 解码，两个平台共用）。

@@ -9,6 +9,7 @@ pub mod mouse;
 pub mod ocr;
 pub mod panel;
 pub mod pasteboard;
+pub mod pin_native;
 pub(super) mod quick_look;
 pub mod screen;
 pub mod updater;

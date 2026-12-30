@@ -9,7 +9,7 @@ mod glass;
 mod icons;
 mod liquid_glass;
 mod menu;
-mod native_menu;
+pub(crate) mod native_menu;
 mod ocr;
 mod panel;
 mod pin;
@@ -66,7 +66,7 @@ use native_menu::NativeMenu;
 use ocr::OcrView;
 use panel::smart_preview::SmartPreviewCache;
 use panel::PanelView;
-use pin::{Pin, PinAction};
+use pin::PinAction;
 use quick_panel::QuickPanelView;
 use settings_page::SettingsView;
 use snipper::Snipper;
@@ -187,7 +187,7 @@ pub struct HubApp {
     #[cfg(windows)]
     pending_snip_save: Option<screenshot::PendingSnipSave>,
     /// 屏幕上的贴图。
-    pins: Vec<Pin>,
+    pins: Vec<screenshot::PinEntry>,
     next_pin_id: u64,
     /// 最近一次弹出的贴图右键菜单：（贴图编号，菜单）。
     pin_menu: Option<(u64, NativeMenu<PinAction>)>,
@@ -257,7 +257,16 @@ impl HubApp {
         app.backdrop = native_panel::backdrop();
         #[cfg(target_os = "macos")]
         native_panel::install_application_icon();
-        app.liquid = cc.wgpu_render_state.as_ref().map(LiquidGlass::new);
+        if let Some(state) = cc.wgpu_render_state.as_ref() {
+            let info = state.adapter.get_info();
+            crate::diagnostics::set_gpu(crate::diagnostics::GpuInfo {
+                backend: format!("{:?}", info.backend),
+                adapter: info.name,
+                device_type: format!("{:?}", info.device_type),
+                driver: format!("{} {}", info.driver, info.driver_info).trim().to_string(),
+            });
+            app.liquid = Some(LiquidGlass::new(state));
+        }
         match HotkeyService::new(shared.clone()) {
             Ok(service) => {
                 app.hotkeys = Some(service);
@@ -440,6 +449,7 @@ impl HubApp {
                 AppEvent::ClosePins => self.close_pins(),
                 AppEvent::Pin(id, request) => self.pin_request(id, request),
                 AppEvent::OcrDone => self.ocr.poll(),
+                AppEvent::DiagnosticsCopied => self.show_toast("诊断信息已复制到剪贴板"),
                 AppEvent::HidePanel => self.hide_panel(true),
                 AppEvent::ShowSearch(entry) => self.open_search(entry),
                 AppEvent::ShowTranslate(text) => self.open_translate(text),

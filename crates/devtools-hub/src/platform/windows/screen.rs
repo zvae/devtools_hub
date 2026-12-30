@@ -22,13 +22,16 @@ use windows_sys::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW,
-    MonitorFromPoint, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT,
-    DIB_RGB_COLORS, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
+    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EnumDisplayMonitors,
+    GetDC, GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HDC, HMONITOR, MONITORINFO,
+    MONITORINFOEXW, MONITOR_DEFAULTTONEAREST, SRCCOPY,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
+use windows_sys::Win32::UI::HiDpi::{
+    GetDpiForMonitor, GetProcessDpiAwareness, MDT_EFFECTIVE_DPI, PROCESS_DPI_AWARENESS,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetCursorPos, GetWindowLongW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
     GWL_EXSTYLE, MB_OK, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
@@ -159,6 +162,148 @@ pub fn windows() -> Vec<ScreenWindow> {
     // SAFETY: 回调只在 EnumWindows 返回前被调用，lparam 指向本函数里的 out。
     unsafe {
         EnumWindows(Some(collect), &mut out as *mut Vec<ScreenWindow> as LPARAM);
+    }
+    out
+}
+
+/// 诊断信息：操作系统版本（从注册表读取，避免 `GetVersionEx` 清单兼容返回 6.2）。
+pub fn os_version() -> String {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Registry::{
+            RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+        };
+        let subkey = super::wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
+        let read_str = |name: &str| -> Option<String> {
+            let name = super::wide(name);
+            let mut buf = [0u16; 128];
+            let mut bytes = std::mem::size_of_val(&buf) as u32;
+            let status = unsafe {
+                RegGetValueW(
+                    HKEY_LOCAL_MACHINE,
+                    subkey.as_ptr(),
+                    name.as_ptr(),
+                    RRF_RT_REG_SZ,
+                    null_mut(),
+                    buf.as_mut_ptr().cast(),
+                    &mut bytes,
+                )
+            };
+            if status != 0 {
+                return None;
+            }
+            let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            Some(String::from_utf16_lossy(&buf[..len]))
+        };
+        let read_u32 = |name: &str| -> Option<u32> {
+            let name = super::wide(name);
+            let mut value = 0u32;
+            let mut bytes = size_of::<u32>() as u32;
+            let status = unsafe {
+                RegGetValueW(
+                    HKEY_LOCAL_MACHINE,
+                    subkey.as_ptr(),
+                    name.as_ptr(),
+                    RRF_RT_REG_DWORD,
+                    null_mut(),
+                    (&mut value as *mut u32).cast(),
+                    &mut bytes,
+                )
+            };
+            (status == 0).then_some(value)
+        };
+        let product = read_str("ProductName").unwrap_or_else(|| "Windows".into());
+        let build = read_str("CurrentBuildNumber").unwrap_or_default();
+        let ubr = read_u32("UBR")
+            .map(|v| format!(".{v}"))
+            .unwrap_or_default();
+        let display = read_str("DisplayVersion")
+            .map(|v| format!(" {v}"))
+            .unwrap_or_default();
+        return format!("{product}{display} (build {build}{ubr})");
+    }
+    #[cfg(not(windows))]
+    {
+        "Windows".to_string()
+    }
+}
+
+/// 诊断信息：进程 DPI 感知模式。
+pub fn dpi_awareness() -> String {
+    let mut awareness: PROCESS_DPI_AWARENESS = 0;
+    // SAFETY: 输出参数为局部变量。
+    let hr = unsafe { GetProcessDpiAwareness(GetCurrentProcess(), &mut awareness) };
+    if hr != 0 {
+        return format!("未知 (HRESULT 0x{hr:08X})");
+    }
+    match awareness {
+        0 => "Unaware".into(),
+        1 => "SystemAware".into(),
+        2 => "PerMonitorAware".into(),
+        other => format!("Awareness({other})"),
+    }
+}
+
+/// 诊断信息：枚举所有显示器及其工作区、DPI / 缩放。
+pub fn displays_info() -> Vec<crate::diagnostics::DisplayInfo> {
+    unsafe extern "system" fn collect_monitor(
+        monitor: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut RECT,
+        lparam: LPARAM,
+    ) -> BOOL {
+        let out = &mut *(lparam as *mut Vec<crate::diagnostics::DisplayInfo>);
+        let mut info: MONITORINFOEXW = zeroed();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(monitor, (&mut info.monitorInfo as *mut MONITORINFO).cast()) == 0 {
+            return 1;
+        }
+        let mut dpi_x = 96u32;
+        let mut dpi_y = 96u32;
+        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
+        let scale = dpi_x.max(96) as f32 / 96.0;
+        let rc = info.monitorInfo.rcMonitor;
+        let wa = info.monitorInfo.rcWork;
+        let len = info
+            .szDevice
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(info.szDevice.len());
+        let name = String::from_utf16_lossy(&info.szDevice[..len]);
+        let primary = if info.monitorInfo.dwFlags & 1 != 0 {
+            " (主屏)"
+        } else {
+            ""
+        };
+        out.push(crate::diagnostics::DisplayInfo {
+            name: format!("{name}{primary}"),
+            frame: [
+                f64::from(rc.left),
+                f64::from(rc.top),
+                f64::from(rc.right - rc.left),
+                f64::from(rc.bottom - rc.top),
+            ],
+            work_area: Some([
+                f64::from(wa.left),
+                f64::from(wa.top),
+                f64::from(wa.right - wa.left),
+                f64::from(wa.bottom - wa.top),
+            ]),
+            scale,
+            dpi: Some(dpi_x),
+            color_info: None,
+        });
+        1
+    }
+    let mut out = Vec::new();
+    // SAFETY: 回调只在 EnumDisplayMonitors 返回前执行。
+    unsafe {
+        EnumDisplayMonitors(
+            null_mut(),
+            null_mut(),
+            Some(collect_monitor),
+            &mut out as *mut Vec<crate::diagnostics::DisplayInfo> as LPARAM,
+        );
     }
     out
 }

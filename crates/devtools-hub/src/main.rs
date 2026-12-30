@@ -18,6 +18,8 @@
 #[cfg(any(target_os = "macos", windows))]
 mod controller;
 #[cfg(any(target_os = "macos", windows))]
+mod diagnostics;
+#[cfg(any(target_os = "macos", windows))]
 mod hotkey;
 mod keys;
 mod licenses;

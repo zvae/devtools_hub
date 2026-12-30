@@ -71,6 +71,8 @@ pub enum AppEvent {
     Pin(u64, PinRequest),
     /// 后台的文字识别完成（成功或失败），结果在界面持有的通道里。
     OcrDone,
+    /// 诊断信息已复制到剪贴板。
+    DiagnosticsCopied,
     /// 收起当前窗口（热键、托盘点击、失焦逻辑都走事件，§4.4 不再直接 hide）。
     HidePanel,
     /// 打开 / 切换到文件搜索页。

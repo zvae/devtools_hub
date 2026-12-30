@@ -480,6 +480,13 @@ impl SnipSession {
         }
         // 整个窗口（不受外层布局的边距影响，测试里 kittest 会给界面加边距）。
         let screen = ctx.viewport_rect();
+        if self.configured {
+            let ppp = ctx.pixels_per_point();
+            crate::diagnostics::record_snip_screen_size([
+                (screen.width() * ppp).round() as u32,
+                (screen.height() * ppp).round() as u32,
+            ]);
+        }
         let view = View::new(screen, self.capture.bounds());
         if let Some(latest) = ui.input(|i| i.pointer.latest_pos()) {
             self.pointer = Some(view.to_pixels(latest));
@@ -665,6 +672,13 @@ impl SnipSession {
         }
         let ctx = ui.ctx().clone();
         let screen = ctx.viewport_rect();
+        if self.configured {
+            let ppp = ctx.pixels_per_point();
+            crate::diagnostics::record_snip_screen_size([
+                (screen.width() * ppp).round() as u32,
+                (screen.height() * ppp).round() as u32,
+            ]);
+        }
         let view = View::new(screen, self.capture.bounds());
         let texture = self.texture(&ctx);
         self.paint_content(&ui.painter().with_clip_rect(screen), &texture, &view);
@@ -1275,6 +1289,7 @@ impl SnipSession {
             return self.finish(output, image, rect);
         }
         if self.selection.is_some() && !self.marks.is_empty() {
+            crate::diagnostics::record_snip_export(true);
             self.export = Some(Export {
                 output,
                 rect,
@@ -1283,6 +1298,7 @@ impl SnipSession {
             ctx.request_repaint();
             return Outcome::Continue;
         }
+        crate::diagnostics::record_snip_export(false);
         let image = self.capture.crop(rect);
         self.finish(output, image, rect)
     }
