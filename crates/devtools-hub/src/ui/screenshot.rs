@@ -174,9 +174,9 @@ impl HubApp {
         }
         self.capturing = None;
         self.pending_edit = None;
+        platform::snip_native::shutdown();
         #[cfg(windows)]
         {
-            platform::snip_native::shutdown();
             self.pending_snip_save = None;
         }
         for pin in &self.pins {
@@ -267,7 +267,6 @@ impl HubApp {
                     [capture.image.width(), capture.image.height()],
                     capture.display.scale,
                 );
-                #[cfg(windows)]
                 if snip_host::snip_backend() == BackendKind::Native {
                     let mode = match edit {
                         Some(edit) => SnipMode::EditPin {
@@ -285,7 +284,7 @@ impl HubApp {
                     if platform::snip_native::start(req, self.shared.clone()) {
                         return;
                     }
-                    tracing::warn!("Windows 原生截屏遮罩启动失败，本次截屏取消");
+                    tracing::warn!("原生截屏遮罩启动失败，本次截屏取消");
                     return;
                 }
                 self.snip = Some(match edit {
@@ -420,14 +419,7 @@ impl HubApp {
     }
 
     fn has_native_snip(&self) -> bool {
-        #[cfg(windows)]
-        {
-            platform::snip_native::is_active()
-        }
-        #[cfg(not(windows))]
-        {
-            false
-        }
+        platform::snip_native::is_active()
     }
 
     /// 处理原生截屏遮罩推送回来的最终结果（原生遮罩已在销毁前完成焦点交接，保存无需跨帧等待）。
@@ -446,6 +438,8 @@ impl HubApp {
             SnipOutcome::Save(image) => {
                 self.update_pin(edited, &image);
                 self.save_image(&image, true);
+                #[cfg(target_os = "macos")]
+                floating::restore_focus();
             }
             SnipOutcome::Pin { image, .. } if editing.is_some() => {
                 self.update_pin(edited, &image);

@@ -279,7 +279,6 @@ impl Shared {
 
     /// 推送原生截屏遮罩的最终结果，并唤醒 UI 线程处理。
     /// `edit_pin` 为 `Some((pin_id, has_marks))` 表示本次为编辑贴图模式。
-    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn post_snip_finished(
         &self,
         outcome: crate::platform::snip_host::SnipOutcome,

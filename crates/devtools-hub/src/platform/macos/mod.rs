@@ -12,5 +12,6 @@ pub mod pasteboard;
 pub mod pin_native;
 pub(super) mod quick_look;
 pub mod screen;
+pub mod snip_native;
 pub mod updater;
 pub mod workspace;

@@ -95,6 +95,7 @@ pub(super) struct FrameView<'a> {
     pub bar_hover: Option<&'a Hit>,
     pub tip: Option<&'a str>,
     pub magnifier: Option<MagnifierView>,
+    pub brush_cursor: Option<BrushCursorView>,
     pub scroll: Option<ScrollView<'a>>,
 }
 
@@ -103,6 +104,13 @@ pub(super) struct MagnifierView {
     pub pointer_px: Pos2,
     pub pixel_rgba: Option<[u8; 4]>,
     pub color_text: String,
+}
+
+/// 画笔圆圈光标绘制状态（画笔 / 记号笔 / 马赛克笔刷 / 橡皮擦）。
+pub(super) struct BrushCursorView {
+    pub center_px: Pos2,
+    pub radius_px: f32,
+    pub tint: Option<Color32>,
 }
 
 /// 滚动截图绘制状态。
@@ -639,9 +647,12 @@ impl Renderer {
                 self.paint_floating_tip(anchor_px, view.scale, tip);
             }
         }
-        // 7. 放大镜。
+        // 7. 放大镜与画笔圆圈光标。
         if let Some(mag) = &view.magnifier {
             self.paint_magnifier(mag, screen_px, view.scale);
+        }
+        if let Some(cursor) = &view.brush_cursor {
+            self.paint_brush_cursor(cursor, view.scale);
         }
     }
 
@@ -1241,6 +1252,47 @@ impl Renderer {
                 }
             }
         }
+    }
+
+    unsafe fn paint_brush_cursor(&self, cursor: &BrushCursorView, scale: f32) {
+        let radius = cursor.radius_px.max(1.0 * scale);
+        let el = D2D1_ELLIPSE {
+            point: vec2_d2d(cursor.center_px.x, cursor.center_px.y),
+            radiusX: radius,
+            radiusY: radius,
+        };
+        if let Some(color) = cursor.tint {
+            let [r, g, b, _] = color.to_srgba_unmultiplied();
+            self.set_color(Color32::from_rgba_unmultiplied(r, g, b, 56));
+            self.ctx.FillEllipse(&el, &self.brush);
+        }
+        // 外暗内白双环描边，保证深色/浅色画面上均清晰可见。
+        let outer = D2D1_ELLIPSE {
+            point: vec2_d2d(cursor.center_px.x, cursor.center_px.y),
+            radiusX: radius + 0.6 * scale,
+            radiusY: radius + 0.6 * scale,
+        };
+        self.set_color(Color32::from_black_alpha(145));
+        self.ctx
+            .DrawEllipse(&outer, &self.brush, (1.0 * scale).max(1.0), None);
+        self.set_color(Color32::from_white_alpha(235));
+        self.ctx
+            .DrawEllipse(&el, &self.brush, (1.2 * scale).max(1.0), None);
+        // 微小中心定位点。
+        let dot_outer = D2D1_ELLIPSE {
+            point: vec2_d2d(cursor.center_px.x, cursor.center_px.y),
+            radiusX: 1.4 * scale,
+            radiusY: 1.4 * scale,
+        };
+        let dot_inner = D2D1_ELLIPSE {
+            point: vec2_d2d(cursor.center_px.x, cursor.center_px.y),
+            radiusX: 0.9 * scale,
+            radiusY: 0.9 * scale,
+        };
+        self.set_color(Color32::from_black_alpha(145));
+        self.ctx.FillEllipse(&dot_outer, &self.brush);
+        self.set_color(Color32::WHITE);
+        self.ctx.FillEllipse(&dot_inner, &self.brush);
     }
 
     unsafe fn paint_magnifier(&self, mag: &MagnifierView, screen_px: Rect, scale: f32) {

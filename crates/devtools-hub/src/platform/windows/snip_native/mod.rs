@@ -51,7 +51,7 @@ use crate::shared::Shared;
 use crate::snip::annotation::{Blur, Mark, Marks, Mosaic, Style, Tool};
 use crate::snip::toolbar::{self, BarAction, BarState, Bars, Hit, Mode, Output};
 use crate::snip::{self, redact, Capture, Handle};
-use renderer::{FrameView, MagnifierView, Renderer, ScrollView};
+use renderer::{BrushCursorView, FrameView, MagnifierView, Renderer, ScrollView};
 use scroll::{NativeScroll, WM_SCROLL_UPDATE};
 use text_input::{TextPopup, WM_TEXT_CHANGED, WM_TEXT_COMMIT};
 
@@ -488,6 +488,40 @@ impl SessionState {
             .is_some_and(|bars| bars.contains(self.px_to_pt(point_px)))
     }
 
+    fn brush_cursor_view(&self) -> Option<BrushCursorView> {
+        if self.scroll.is_some() || self.text_popup.is_some() || self.bar_hover.is_some() {
+            return None;
+        }
+        let pointer = self.pointer?;
+        if self.over_bar(pointer) {
+            return None;
+        }
+        if !self.selection?.contains(pointer) {
+            return None;
+        }
+        if matches!(
+            self.drag,
+            Some(Drag::Create { .. } | Drag::Adjust { .. } | Drag::MoveMark { .. })
+        ) {
+            return None;
+        }
+        let (diameter_pt, tint) = match self.tool? {
+            Tool::Pen => (self.style.size.points(Tool::Pen), None),
+            Tool::Marker => (
+                self.style.size.points(Tool::Marker),
+                Some(self.style.marker_color()),
+            ),
+            Tool::Mosaic if !self.style.blur => (self.style.size.points(Tool::Mosaic), None),
+            Tool::Eraser => (self.style.size.points(Tool::Eraser), None),
+            _ => return None,
+        };
+        Some(BrushCursorView {
+            center_px: pointer,
+            radius_px: (diameter_pt / 2.0) * self.scale,
+            tint,
+        })
+    }
+
     fn shows_magnifier(&self) -> bool {
         if self.scroll.is_some() || self.text_popup.is_some() {
             return false;
@@ -611,6 +645,7 @@ impl SessionState {
             bar_hover: self.bar_hover.as_ref(),
             tip: self.tip.as_ref().map(|(t, _)| t.as_str()),
             magnifier,
+            brush_cursor: self.brush_cursor_view(),
             scroll: scroll_view,
         };
 
@@ -1484,6 +1519,10 @@ unsafe extern "system" fn wnd_proc(
                     if st.drag.is_none() {
                         st.update_hover(p);
                     }
+                }
+                if st.brush_cursor_view().is_some() {
+                    SetCursor(null_mut());
+                    return 1;
                 }
                 let res = st.cursor_resource();
                 SetCursor(LoadCursorW(null_mut(), res));

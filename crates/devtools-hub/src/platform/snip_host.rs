@@ -167,7 +167,7 @@ pub fn pin_backend() -> BackendKind {
         .unwrap_or(BackendKind::Native)
 }
 
-/// 当前配置的截屏遮罩后端（默认 `native`；macOS 尚未实现原生遮罩时宿主会自动回退至 `egui`）。
+/// 当前配置的截屏遮罩后端（macOS 与 Windows 默认均使用原生遮罩）。
 pub fn snip_backend() -> BackendKind {
     std::env::var("DEVTOOLS_HUB_SNIP_BACKEND")
         .ok()

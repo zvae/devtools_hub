@@ -233,6 +233,11 @@ fn restore_previous_app() -> Option<Retained<NSRunningApplication>> {
     Some(previous)
 }
 
+/// 由原生截屏遮罩在打开保存框 / 提取文字窗口前交接原前台应用。
+pub(super) fn remember_previous_app(app: Retained<NSRunningApplication>) {
+    PREVIOUS_APP.with(|prev| *prev.borrow_mut() = Some(app));
+}
+
 /// 贴图窗口出现后调用：换成不激活应用的面板，显示阴影，留在创建它的桌面上。返回是否找到了窗口。
 pub fn configure_pin(title: &str) -> bool {
     let Some((_, window)) = find(title) else {
